@@ -1,0 +1,13 @@
+{
+  "name": "antigravity-splash",
+  "displayName": "Antigravity Splash",
+  "version": "2.0.0",
+  "description": "Manage, preview, tune, and diagnose the Antigravity 2.0 native cold-start splash launcher (readiness-gated exit, matchApp window mode, light/dark theme adaptation, play modes, and AUMID taskbar integration).",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "预览反重力开机动画效果（支持模式、主题和等待模拟）",
+    "查看或修复反重力开机动画快捷方式状态",
+    "查看最近反重力冷启动就绪耗时统计",
+    "调整开机动画播放模式、主题或各阶段时长"
+  ]
+}

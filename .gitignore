@@ -1,0 +1,8 @@
+# Build artifacts
+dist/
+*.exe
+*.app/
+*.pdb
+*.tmp
+*.bak
+windows/src/AssemblyInfo.g.cs

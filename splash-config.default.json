@@ -1,0 +1,52 @@
+{
+  "configVersion": 2,
+  "enabled": true,
+  "coldStartOnly": true,
+  "app": {
+    "windowsExePath": "",
+    "macAppPath": "",
+    "macBundleId": ""
+  },
+  "window": {
+    "mode": "matchApp",
+    "defaultSizeRatio": 0.8,
+    "cornerRadius": "auto",
+    "alignCorrection": true
+  },
+  "playback": {
+    "playMode": "auto",
+    "fullPlaysBeforeCompact": 3,
+    "playbackRate": 1.0,
+    "respectReducedMotion": true
+  },
+  "readiness": {
+    "waitForApp": true,
+    "readySettleMs": 250,
+    "maxWaitForAppMs": 8000,
+    "watchdogMs": 15000
+  },
+  "theme": {
+    "exitTheme": "auto",
+    "lightBloomColor": "#FFFFFF",
+    "darkBloomColor": "#1F1F1F"
+  },
+  "timings": {
+    "helloDrawMs": 1200,
+    "helloHoldMs": 400,
+    "helloFadeMs": 360,
+    "trailsOverlapMs": 200,
+    "trailsInMs": 560,
+    "starTraceMs": 520,
+    "retractOverlapMs": 100,
+    "starColorRetractMs": 640,
+    "starHoldMinMs": 300,
+    "breathPeriodMs": 1600,
+    "exitMs": 800,
+    "skipFadeMs": 220,
+    "minimalInMs": 250,
+    "minimalOutMs": 300
+  },
+  "debug": {
+    "showPhaseOverlay": false
+  }
+}
