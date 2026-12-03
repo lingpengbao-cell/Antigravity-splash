@@ -33,6 +33,7 @@ func buildOverview() -> [String: Any] {
     let active = catalog.first(where: { $0.valid && $0.id == cfg.animActive }) ?? catalog.first(where: { $0.valid })
     let runs = StateStore.readRunRecords(limit: 1)
     let appExists = FileManager.default.fileExists(atPath: SplashPaths.launcherExeURL.path)
+    let agentInstalled = FileManager.default.fileExists(atPath: SplashPaths.launchAgentPlistURL.path)
 
     return [
         "enabled": cfg.enabled,
@@ -48,7 +49,7 @@ func buildOverview() -> [String: Any] {
         "theme": ["exitTheme": cfg.exitTheme, "lastResolvedTheme": st.lastResolvedTheme],
         "window": ["mode": cfg.windowMode],
         "lastRun": runs.last?.toDict() ?? NSNull(),
-        "shortcuts": ["available": false, "macAppInstalled": appExists, "shortcuts": []],
+        "shortcuts": ["available": false, "macAppInstalled": appExists, "macAgentInstalled": agentInstalled, "shortcuts": []],
         "paths": [
             "runtimeDir": SplashPaths.resourceDir.path,
             "dataDir": SplashPaths.dataDir.path,
@@ -189,7 +190,26 @@ func handleToolCall(_ params: [String: Any]) -> [String: Any] {
         return toolResult("已启动预览。", ["ok": true])
     case "splash_repair_shortcuts":
         let installed = FileManager.default.fileExists(atPath: SplashPaths.launcherExeURL.path)
-        return toolResult("macOS 不适用快捷方式修复（.app 状态：\(installed ? "已安装" : "未找到")）。", ["ok": true, "applicable": false, "macAppInstalled": installed])
+        let plistPath = SplashPaths.launchAgentPlistURL.path
+        let agentInstalled = FileManager.default.fileExists(atPath: plistPath)
+        var reloaded = false
+        if agentInstalled {
+            let uid = getuid()
+            let domain = "gui/\(uid)"
+            let bootout = Process()
+            bootout.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+            bootout.arguments = ["bootout", "\(domain)/\(SplashPaths.launchAgentLabel)"]
+            try? bootout.run(); bootout.waitUntilExit()
+            let bootstrap = Process()
+            bootstrap.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+            bootstrap.arguments = ["bootstrap", domain, plistPath]
+            try? bootstrap.run(); bootstrap.waitUntilExit()
+            reloaded = (bootstrap.terminationStatus == 0)
+        }
+        return toolResult(
+            "macOS 单图标模式检查完成（.app：\(installed ? "已安装" : "未找到")，LaunchAgent：\(agentInstalled ? (reloaded ? "已重载" : "已安装") : "未安装")）。",
+            ["ok": true, "applicable": false, "macAppInstalled": installed, "macAgentInstalled": agentInstalled, "agentReloaded": reloaded]
+        )
     case "splash_open_folder":
         let t = (args["target"] as? String) ?? "data"
         let url: URL = (t == "logs") ? SplashPaths.logsDir : (t == "animations" ? SplashPaths.userAnimationsDir : (t == "runtime" ? SplashPaths.resourceDir : SplashPaths.dataDir))
@@ -203,9 +223,17 @@ func handleToolCall(_ params: [String: Any]) -> [String: Any] {
         try? FileManager.default.createDirectory(at: SplashPaths.diagnosticsDir, withIntermediateDirectories: true)
         let ts = Int(Date().timeIntervalSince1970)
         let zipURL = SplashPaths.diagnosticsDir.appendingPathComponent("diag-\(ts).zip")
+        let candidates = [
+            SplashPaths.userConfigURL.path,
+            SplashPaths.stateURL.path,
+            SplashPaths.lastRunLogURL.path,
+            SplashPaths.mcpLogURL.path,
+            SplashPaths.agentLogURL.path,
+            SplashPaths.runsJsonlURL.path
+        ].filter { FileManager.default.fileExists(atPath: $0) }
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
-        task.arguments = ["-j", zipURL.path, SplashPaths.userConfigURL.path, SplashPaths.stateURL.path, SplashPaths.lastRunLogURL.path, SplashPaths.mcpLogURL.path, SplashPaths.runsJsonlURL.path]
+        task.arguments = ["-j", zipURL.path] + candidates
         try? task.run(); task.waitUntilExit()
         return toolResult("已导出诊断包：\(zipURL.path)", ["ok": true, "path": zipURL.path])
     default:

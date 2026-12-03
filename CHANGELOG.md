@@ -2,6 +2,16 @@
 
 All notable changes to `antigravity-splash` are documented in this file.
 
+## [3.0.2] - 2026-12-04
+
+### Added
+- **macOS Single-Icon Cold-Start Architecture (`AntigravitySplashAgent`)**:
+  - Added lightweight per-user `LaunchAgent` binary `AntigravitySplashAgent` (`macos/src/Agent/AgentMain.swift`, no WebKit linkage, `.prohibited` activation policy) that observes `NSWorkspace.willLaunchApplicationNotification` / `didLaunchApplicationNotification` / `didTerminateApplicationNotification` for the unmodified `/Applications/Antigravity.app`.
+  - Users now pin only the official `/Applications/Antigravity.app` in the Dock, eliminating the duplicate Dock icon during runtime while triggering the splash screen from Dock, Spotlight, Finder, or CLI cold starts without breaking Google's Developer ID code signature.
+  - Added `--from-agent` and `--target-pid` launcher flags, kernel-level `flock` single-instance guard (`.splash.lock`), and post-fade `focusAntigravity` activation in `macos/src/Launcher/main.swift`.
+  - Updated `macos/install-macos.sh` to register/reload `~/Library/LaunchAgents/local.antigravity.splash-agent.plist` and automatically migrate legacy `AntigravitySplash.app` Dock pins in-place to `/Applications/Antigravity.app` (with `--skip-dock-fix` opt-out); updated `macos/uninstall-macos.sh` to cleanly unload and remove the `LaunchAgent`.
+  - Updated `macos/src/Mcp/McpServer.swift` to expose `macAgentInstalled` status, reload the `LaunchAgent` via `splash_repair_shortcuts`, and include `agent.log` in diagnostic exports.
+
 ## [3.0.1] - 2026-12-03
 
 ### Fixed

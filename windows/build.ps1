@@ -17,7 +17,7 @@ $ErrorActionPreference = 'Stop'
 
 $rootDir = Split-Path -Parent $PSScriptRoot
 $versionFile = Join-Path $rootDir 'VERSION'
-$version = if (Test-Path $versionFile) { (Get-Content -Raw -Encoding UTF8 $versionFile).Trim() } else { '3.0.0' }
+$version = if (Test-Path $versionFile) { (Get-Content -Raw -Encoding UTF8 $versionFile).Trim() } else { '3.0.2' }
 if ($version -notmatch '^\d+\.\d+\.\d+') {
   throw "无效的 VERSION 文件内容：$version"
 }

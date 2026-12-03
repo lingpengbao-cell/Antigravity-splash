@@ -274,7 +274,7 @@ rm -f "$DATA/splash-config.json.v1.bak"
 
 ## Step 3：macOS 日常使用说明
 
-- **程序坞（Dock）双图标说明**：由于 macOS 将启动器 `.app` 与 `Antigravity.app` 视为两个独立 App Bundle，同时运行时程序坞会短暂并列显示两个图标。推荐将 **`AntigravitySplash.app` 固定在程序坞**，同时**取消固定原版 `Antigravity.app`**，平时直接点击启动器图标即可冷启动播放动画。
+- **程序坞（Dock）单图标机制**：安装脚本会注册轻量级用户 `LaunchAgent`（`~/Library/LaunchAgents/local.antigravity.splash-agent.plist`）监听原版 `Antigravity.app` 冷启动，并自动将程序坞中的旧版 `AntigravitySplash.app` 固定项替换为原版 `Antigravity.app`。日常直接点击原版 `Antigravity.app`（或通过 Spotlight / Finder 启动）即可自动播放开机动画，**运行全程仅显示 1 个图标**。
 - **统计查看**：随时运行 `tail -n 20 "$HOME/Library/Application Support/AntigravitySplash/logs/runs.jsonl"` 查看最近冷启动的 `appReadyMs` 耗时，按需调整 `readiness.maxWaitForAppMs` 或 `playback.playMode`。
 
 ---

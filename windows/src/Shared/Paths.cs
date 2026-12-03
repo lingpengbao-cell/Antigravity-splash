@@ -140,7 +140,7 @@ namespace AntigravitySplashLauncher
                         return string.Format("{0}.{1}.{2}", ver.Major, ver.Minor, ver.Build);
                 }
                 catch { }
-                return "3.0.0";
+                return "3.0.2";
             }
         }
 

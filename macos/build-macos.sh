@@ -11,7 +11,7 @@ if ! command -v swiftc >/dev/null 2>&1; then
   exit 1
 fi
 
-VERSION="3.0.1"
+VERSION="3.0.2"
 if [ -f "${ROOT_DIR}/VERSION" ]; then
   VERSION="$(tr -d ' \t\r\n' < "${ROOT_DIR}/VERSION")"
 fi
@@ -59,7 +59,18 @@ swiftc -O \
   "${SCRIPT_DIR}/src/Mcp/McpServer.swift" \
   -o "${OUT_APP}/Contents/MacOS/AntigravitySplashMcp"
 
-chmod +x "${OUT_APP}/Contents/MacOS/AntigravitySplash" "${OUT_APP}/Contents/MacOS/AntigravitySplashMcp"
+# 3. 编译后台冷启动监听代理 AntigravitySplashAgent（轻量无 WebKit，实现单图标体验）
+swiftc -O \
+  -target "${TARGET_TRIPLE}" \
+  -framework Cocoa \
+  "${SHARED_SRCS[@]}" \
+  "${SCRIPT_DIR}/src/Agent/AgentMain.swift" \
+  -o "${OUT_APP}/Contents/MacOS/AntigravitySplashAgent"
+
+chmod +x \
+  "${OUT_APP}/Contents/MacOS/AntigravitySplash" \
+  "${OUT_APP}/Contents/MacOS/AntigravitySplashMcp" \
+  "${OUT_APP}/Contents/MacOS/AntigravitySplashAgent"
 
 cp -R "${ROOT_DIR}/assets/runtime" "${OUT_APP}/Contents/Resources/assets/runtime"
 cp -R "${ROOT_DIR}/assets/animations" "${OUT_APP}/Contents/Resources/assets/animations"

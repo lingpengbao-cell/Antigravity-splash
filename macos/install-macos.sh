@@ -5,19 +5,35 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 DATA_DIR="${HOME}/Library/Application Support/AntigravitySplash"
 USER_CFG="${DATA_DIR}/splash-config.json"
+AGENT_LABEL="local.antigravity.splash-agent"
+AGENT_DIR="${HOME}/Library/LaunchAgents"
+AGENT_PLIST="${AGENT_DIR}/${AGENT_LABEL}.plist"
 
-VERSION="3.0.1"
+VERSION="3.0.2"
 if [ -f "${ROOT_DIR}/VERSION" ]; then
   VERSION="$(tr -d ' \t\r\n' < "${ROOT_DIR}/VERSION")"
 fi
 
-if [ $# -ge 1 ] && [ -n "$1" ]; then
-  APP_DEST="$1"
-elif [ -w "/Applications" ]; then
-  APP_DEST="/Applications/AntigravitySplash.app"
-else
-  mkdir -p "${HOME}/Applications"
-  APP_DEST="${HOME}/Applications/AntigravitySplash.app"
+SKIP_DOCK_FIX=false
+APP_DEST=""
+for arg in "$@"; do
+  case "${arg}" in
+    --skip-dock-fix) SKIP_DOCK_FIX=true ;;
+    *)
+      if [ -z "${APP_DEST}" ]; then
+        APP_DEST="${arg}"
+      fi
+      ;;
+  esac
+done
+
+if [ -z "${APP_DEST}" ]; then
+  if [ -w "/Applications" ]; then
+    APP_DEST="/Applications/AntigravitySplash.app"
+  else
+    mkdir -p "${HOME}/Applications"
+    APP_DEST="${HOME}/Applications/AntigravitySplash.app"
+  fi
 fi
 
 mkdir -p "${DATA_DIR}"
@@ -26,11 +42,11 @@ if [ -f "${OLD_BUNDLE_CFG}" ] && [ ! -f "${USER_CFG}" ]; then
   cp "${OLD_BUNDLE_CFG}" "${USER_CFG}"
 fi
 
-echo "==> [1/3] 构建并安装原生开机动画启动器与插件后台 v${VERSION}..."
+echo "==> [1/5] 构建并安装原生开机动画启动器、插件后台与监听代理 v${VERSION}..."
 chmod +x "${SCRIPT_DIR}/build-macos.sh"
 "${SCRIPT_DIR}/build-macos.sh" "${APP_DEST}"
 
-echo "==> [2/3] 写入安装元数据..."
+echo "==> [2/5] 写入安装元数据..."
 INSTALLED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 cat > "${DATA_DIR}/install-info.json" <<EOF
 {
@@ -41,7 +57,7 @@ cat > "${DATA_DIR}/install-info.json" <<EOF
 }
 EOF
 
-echo "==> [3/3] 部署 Antigravity 插件与 MCP 配置..."
+echo "==> [3/5] 部署 Antigravity 插件与 MCP 配置..."
 PLUGIN_SRC="${ROOT_DIR}/plugin"
 PLUGIN_DEST="${HOME}/.gemini/config/plugins/antigravity-splash"
 if [ -d "${PLUGIN_SRC}" ]; then
@@ -56,4 +72,118 @@ if [ -d "${PLUGIN_SRC}" ]; then
   echo "插件与 MCP 配置已部署：${PLUGIN_DEST}"
 fi
 
-echo "macOS v${VERSION} 安装完成！请重启 Antigravity 中的 antigravity-splash_splash MCP 服务以启用管理面板。"
+echo "==> [4/5] 注册并启动单图标冷启动监听代理 (${AGENT_LABEL})..."
+AGENT_BIN="${APP_DEST}/Contents/MacOS/AntigravitySplashAgent"
+mkdir -p "${AGENT_DIR}"
+cat > "${AGENT_PLIST}" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>${AGENT_LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>${AGENT_BIN}</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>LimitLoadToSessionType</key>
+  <string>Aqua</string>
+  <key>ProcessType</key>
+  <string>Interactive</string>
+</dict>
+</plist>
+EOF
+
+GUI_DOMAIN="gui/$(id -u)"
+launchctl bootout "${GUI_DOMAIN}/${AGENT_LABEL}" >/dev/null 2>&1 || launchctl unload "${AGENT_PLIST}" >/dev/null 2>&1 || true
+if ! launchctl bootstrap "${GUI_DOMAIN}" "${AGENT_PLIST}" >/dev/null 2>&1; then
+  launchctl load -w "${AGENT_PLIST}"
+fi
+echo "LaunchAgent 已启用：${AGENT_PLIST}"
+
+echo "==> [5/5] 检查程序坞（Dock）固定项..."
+if [ "${SKIP_DOCK_FIX}" = true ]; then
+  echo "已跳过 Dock 自动迁移（--skip-dock-fix）。请确保程序坞中仅固定原版 Antigravity.app。"
+else
+  AG_APP="/Applications/Antigravity.app"
+  [ -d "${AG_APP}" ] || AG_APP="${HOME}/Applications/Antigravity.app"
+  if [ -d "${AG_APP}" ] && command -v python3 >/dev/null 2>&1; then
+    TMP_DOCK="$(mktemp /tmp/ag-dock.XXXXXX.plist)"
+    trap 'rm -f "${TMP_DOCK}"' EXIT
+    if defaults export com.apple.dock "${TMP_DOCK}" 2>/dev/null; then
+      MIGRATED="$(python3 - "${TMP_DOCK}" "${AG_APP}" <<'PY'
+import plistlib, sys
+
+plist_path, ag_app = sys.argv[1], sys.argv[2]
+with open(plist_path, "rb") as f:
+    data = plistlib.load(f)
+
+apps = data.get("persistent-apps", [])
+if not isinstance(apps, list):
+    print("unchanged")
+    sys.exit(0)
+
+def is_splash_tile(item):
+    td = item.get("tile-data", {}) if isinstance(item, dict) else {}
+    if td.get("bundle-identifier") == "local.antigravity.splash-launcher":
+        return True
+    url = (td.get("file-data") or {}).get("_CFURLString", "")
+    return "AntigravitySplash.app" in url
+
+def is_ag_tile(item):
+    td = item.get("tile-data", {}) if isinstance(item, dict) else {}
+    if td.get("bundle-identifier") == "com.google.antigravity":
+        return True
+    url = (td.get("file-data") or {}).get("_CFURLString", "")
+    return url.rstrip("/").endswith("/Antigravity.app")
+
+has_splash = any(is_splash_tile(x) for x in apps)
+if not has_splash:
+    print("unchanged")
+    sys.exit(0)
+
+has_ag = any(is_ag_tile(x) for x in apps)
+new_apps = []
+replaced = False
+for item in apps:
+    if is_splash_tile(item):
+        if not has_ag and not replaced:
+            new_apps.append({
+                "tile-type": "file-tile",
+                "tile-data": {
+                    "file-data": {
+                        "_CFURLString": f"file://{ag_app.rstrip('/')}/",
+                        "_CFURLStringType": 15,
+                    }
+                },
+            })
+            replaced = True
+        continue
+    new_apps.append(item)
+
+data["persistent-apps"] = new_apps
+with open(plist_path, "wb") as f:
+    plistlib.dump(data, f, fmt=plistlib.FMT_BINARY)
+print("migrated")
+PY
+)"
+      if [ "${MIGRATED}" = "migrated" ]; then
+        defaults import com.apple.dock "${TMP_DOCK}"
+        killall Dock >/dev/null 2>&1 || true
+        echo "已将程序坞中的 AntigravitySplash.app 原地替换为原版 ${AG_APP} 并刷新 Dock。"
+      else
+        echo "程序坞中未检测到旧版 AntigravitySplash.app 固定项，无需迁移。"
+      fi
+    fi
+    rm -f "${TMP_DOCK}"
+    trap - EXIT
+  else
+    echo "提示：请手动从程序坞移除 AntigravitySplash.app，并固定原版 Antigravity.app。"
+  fi
+fi
+
+echo "macOS v${VERSION} 安装完成！现在可直接点击程序坞中的原版 Antigravity 图标冷启动（全程单图标）。"

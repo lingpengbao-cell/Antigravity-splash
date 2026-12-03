@@ -15,6 +15,15 @@ for arg in "$@"; do
   esac
 done
 
+AGENT_LABEL="local.antigravity.splash-agent"
+AGENT_PLIST="${HOME}/Library/LaunchAgents/${AGENT_LABEL}.plist"
+GUI_DOMAIN="gui/$(id -u)"
+if [ -f "${AGENT_PLIST}" ]; then
+  launchctl bootout "${GUI_DOMAIN}/${AGENT_LABEL}" >/dev/null 2>&1 || launchctl unload "${AGENT_PLIST}" >/dev/null 2>&1 || true
+  rm -f "${AGENT_PLIST}"
+  echo "已卸载冷启动监听代理：${AGENT_PLIST}"
+fi
+
 REMOVED_ANY=false
 for APP_PATH in "/Applications/AntigravitySplash.app" "${HOME}/Applications/AntigravitySplash.app"; do
   if [ -d "${APP_PATH}" ]; then
@@ -44,4 +53,4 @@ elif [ -d "${PLUGIN_DIR}" ]; then
   echo "提示：配套插件仍保留在 ${PLUGIN_DIR}（传 --remove-plugin 可一并移除）。"
 fi
 
-echo "卸载完成。请从 /Applications 将原版 Antigravity.app 拖回程序坞即可。"
+echo "卸载完成。原版 Antigravity.app 未受任何修改，可继续正常使用。"

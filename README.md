@@ -1,4 +1,4 @@
-# Antigravity 开机动画启动器 & 插件（v3.0.1）
+# Antigravity 开机动画启动器 & 插件（v3.0.2）
 
 面向 **Antigravity 2.0 桌面端** 的无损原生开机动画启动器与管理插件：完全不修改宿主 `app.asar`，抗客户端自动更新，支持 **Windows 10/11（x64）** 与 **macOS 12+（arm64 / x86_64）**。
 
@@ -22,7 +22,7 @@
   - `minimal`（~0.55s）：极简淡入淡出，系统开启「减少动态效果」时自动启用。
   - 任意时刻点击窗口或按 `Esc` / `Space` 均可平滑跳过。
 - **安全资源加载与高性能原生淡出**：Windows 采用 WebView2 虚拟主机映射（兼容旧版自动回退 inline），macOS 采用 `WKURLSchemeHandler`（`agsplash://`）配合路径穿越防护；淡出由原生端 60Hz / `NSAnimationContext` 执行。
-- **外置配置 v3、Schema 校验与自动迁移**：用户配置统一存放在用户数据目录（不改动 macOS `.app` 签名），支持 `config.schema.json` 校验、跨进程写入锁与 v1/v2 配置自动迁移备份；Windows 端自动采集并写入 AUMID 防止任务栏双图标。
+- **外置配置 v3、Schema 校验与双端单图标体验**：用户配置统一存放在用户数据目录（不改动 macOS 原版 `.app` 签名），支持 `config.schema.json` 校验、跨进程写入锁与 v1/v2 配置自动迁移备份；Windows 端自动采集并写入 AUMID 防止任务栏双图标，macOS 端通过轻量级用户 `LaunchAgent`（`AntigravitySplashAgent`）无感监听原版 `Antigravity.app` 冷启动，彻底实现程序坞全程单图标与全入口触发。
 
 ---
 
@@ -30,7 +30,7 @@
 
 ```text
 Antigravity-splash/
-├── VERSION                          # 唯一版本号来源（当前 3.0.1）
+├── VERSION                          # 唯一版本号来源（当前 3.0.2）
 ├── CHANGELOG.md
 ├── README.md
 ├── config.schema.json               # v3 配置 JSON Schema（双端共用）
@@ -52,10 +52,10 @@ Antigravity-splash/
 │   ├── install.ps1                  # 部署运行时、写入 AUMID 快捷方式、部署插件，支持 -Status/-Repair
 │   └── uninstall.ps1                # 逐字节还原原版快捷方式（可选 -RemoveAppData / -RemovePlugin）
 ├── macos/
-│   ├── src/{Launcher,Mcp,Shared}/   # 原生 Swift + AppKit + WKWebView 源码
-│   ├── build-macos.sh               # 构建管理面板、编译双原生二进制并 Ad-hoc 签名
-│   ├── install-macos.sh             # 自动迁移旧配置、构建安装 .app、部署插件与 MCP 配置
-│   ├── uninstall-macos.sh           # 移除 .app（可选 --remove-app-data / --remove-plugin）
+│   ├── src/{Agent,Launcher,Mcp,Shared}/ # 原生 Swift + AppKit + WKWebView 源码（含单图标冷启动监听代理）
+│   ├── build-macos.sh               # 构建管理面板、编译三原生二进制并 Ad-hoc 签名
+│   ├── install-macos.sh             # 自动迁移旧配置、安装 .app、注册 LaunchAgent、迁移 Dock 固定项并部署插件
+│   ├── uninstall-macos.sh           # 卸载 LaunchAgent 并移除 .app（可选 --remove-app-data / --remove-plugin）
 │   └── MACOS-HANDOVER-TEST.md       # macOS 实机验收测试清单
 ├── plugin/                          # Antigravity 原生插件（v3 Skill + MCP 配置模板）
 │   ├── plugin.json
@@ -103,14 +103,14 @@ Antigravity-splash/
 
 ## macOS 快速开始
 
-1. **一键编译与安装**（需要 Xcode Command Line Tools：`xcode-select --install`；自动构建管理面板、编译 `AntigravitySplash` 与 `AntigravitySplashMcp`、Ad-hoc 签名并部署插件）：
+1. **一键编译与安装**（需要 Xcode Command Line Tools：`xcode-select --install`；自动构建管理面板、编译 `AntigravitySplash` / `AntigravitySplashMcp` / `AntigravitySplashAgent`、Ad-hoc 签名、注册用户级 `LaunchAgent` 并部署插件）：
    ```bash
    chmod +x macos/*.sh tools/*.sh
    ./macos/install-macos.sh
    ```
    > 安装完成后重启 Antigravity（或重新加载 `antigravity-splash` 插件的 MCP 服务），即可在侧边栏 / 左侧导航打开 **开机动画** 管理面板。
-2. **程序坞（Dock）推荐用法**：
-   > macOS 上启动器进程与 Antigravity 主进程分属不同 App Bundle，同时运行时程序坞会短暂出现两个图标（系统机制限制）。建议**仅将 `/Applications/AntigravitySplash.app` 固定在程序坞，取消固定原版 `Antigravity.app`**，点击固定图标即可冷启动播放动画。
+2. **程序坞（Dock）单图标机制**：
+   > 安装脚本会注册轻量后台代理 `local.antigravity.splash-agent`（监听 `NSWorkspace.willLaunchApplicationNotification`，不改写原版 `Antigravity.app` 签名），并自动将旧版 `AntigravitySplash.app` 固定项原地替换为原版 `/Applications/Antigravity.app`（可传 `--skip-dock-fix` 跳过）。日常直接点击程序坞中的原版 `Antigravity` 图标，或通过 Spotlight / Finder / 终端冷启动，都会自动弹出开机动画，**全程只显示 1 个 Dock 图标**。
 3. **预览、调试台与卸载**：
    ```bash
    BIN="/Applications/AntigravitySplash.app/Contents/MacOS/AntigravitySplash"
@@ -163,6 +163,8 @@ Antigravity-splash/
 | 状态缓存 | `%LOCALAPPDATA%\AntigravitySplash\state.json` | `~/Library/Application Support/AntigravitySplash/state.json` |
 | 用户动画包 | `%LOCALAPPDATA%\AntigravitySplash\animations\<id>\` | `~/Library/Application Support/AntigravitySplash/animations/<id>/` |
 | 启动器日志 | `%LOCALAPPDATA%\AntigravitySplash\logs\last-run.log` | `~/Library/Application Support/AntigravitySplash/logs/last-run.log` |
+| 监听代理日志 | — | `~/Library/Application Support/AntigravitySplash/logs/agent.log` |
+| 后台监听代理配置 | — | `~/Library/LaunchAgents/local.antigravity.splash-agent.plist` |
 | MCP 服务日志 | `%LOCALAPPDATA%\AntigravitySplash\logs\mcp.log` | `~/Library/Application Support/AntigravitySplash/logs/mcp.log` |
 | 冷启动统计 | `%LOCALAPPDATA%\AntigravitySplash\logs\runs.jsonl` | `~/Library/Application Support/AntigravitySplash/logs/runs.jsonl` |
 | 诊断导出包 | `%LOCALAPPDATA%\AntigravitySplash\diagnostics\` | `~/Library/Application Support/AntigravitySplash/diagnostics/` |

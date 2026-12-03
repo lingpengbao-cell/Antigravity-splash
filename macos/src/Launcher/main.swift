@@ -6,6 +6,8 @@ struct CliOptions {
     var previewMode: Bool = false
     var devMode: Bool = false
     var forceSplash: Bool = false
+    var fromAgent: Bool = false
+    var targetPid: pid_t? = nil
     var debugOverlay: Bool = false
     var rateOverride: Double? = nil
     var modeOverride: String? = nil
@@ -72,6 +74,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var exitReason: String = "completed"
     private var appReadyMs: Int = -1
     private var shouldIncrementPlayCount: Bool = false
+    private var splashLockFd: Int32 = -1
 
     init(cli: CliOptions, config: SplashConfig, state: StateData, startTime: Date) {
         self.cli = cli
@@ -84,13 +87,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     private var elapsedMs: Int { Int(Date().timeIntervalSince(startTime) * 1000.0) }
 
+    private func acquireSplashLock() -> Bool {
+        try? FileManager.default.createDirectory(at: SplashPaths.dataDir, withIntermediateDirectories: true)
+        let fd = open(SplashPaths.splashLockURL.path, O_CREAT | O_RDWR, 0o600)
+        guard fd >= 0 else { return true }
+        if flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            close(fd)
+            return false
+        }
+        splashLockFd = fd
+        return true
+    }
+
+    private func releaseSplashLock() {
+        if splashLockFd >= 0 {
+            flock(splashLockFd, LOCK_UN)
+            close(splashLockFd)
+            splashLockFd = -1
+        }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         let isNonLaunch = cli.previewMode || cli.devMode
-        let alreadyRunning = !isNonLaunch && MacAppLocator.isAntigravityRunning(config: config)
-        let shouldPlay = isNonLaunch || cli.forceSplash || (config.enabled && (!config.coldStartOnly || !alreadyRunning))
+        if !isNonLaunch && !acquireSplashLock() {
+            SplashLogger.shared.info("Another splash instance is already active; exiting.")
+            NSApp.terminate(nil)
+            return
+        }
+        let alreadyRunning = !isNonLaunch && !cli.fromAgent && MacAppLocator.isAntigravityRunning(config: config)
+        let shouldPlay: Bool
+        if isNonLaunch || cli.forceSplash {
+            shouldPlay = true
+        } else if cli.fromAgent {
+            shouldPlay = config.enabled
+        } else {
+            shouldPlay = config.enabled && (!config.coldStartOnly || !alreadyRunning)
+        }
 
-        if !isNonLaunch { launchAntigravity() }
-        guard shouldPlay else { NSApp.terminate(nil); return }
+        if !isNonLaunch && !cli.fromAgent { launchAntigravity() }
+        guard shouldPlay else {
+            releaseSplashLock()
+            NSApp.terminate(nil)
+            return
+        }
 
         let catalog = AnimationCatalog.scanAll()
         let (selectedOpt, cursorMutated) = AnimationCatalog.selectAnimation(
@@ -341,7 +380,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 appReadyMs: appReadyMs, exitReason: exitReason, durationMs: elapsedMs,
                 avgFrameMs: avgFrameMs, maxFrameMs: maxFrameMs
             ), maxRuns: config.maxRuns)
+            MacAppLocator.focusAntigravity(detectedPID: readyWindow?.ownerPID ?? cli.targetPid, bundleId: targetBundleId)
         }
+        releaseSplashLock()
         NSApp.terminate(nil)
     }
 }
@@ -356,6 +397,8 @@ func parseArgs() -> CliOptions {
         case "--preview": opts.previewMode = true
         case "--dev": opts.devMode = true
         case "--force-splash": opts.forceSplash = true
+        case "--from-agent": opts.fromAgent = true
+        case "--target-pid": if i + 1 < args.count { i += 1; if let p = Int32(args[i]) { opts.targetPid = pid_t(p) } }
         case "--debug": opts.debugOverlay = true
         case "--animation": if i + 1 < args.count { i += 1; opts.animationOverride = args[i] }
         case "--mode": if i + 1 < args.count { i += 1; opts.modeOverride = args[i] }

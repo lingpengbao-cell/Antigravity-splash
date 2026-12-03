@@ -10,14 +10,20 @@ enum SplashPaths {
     static let logsDir: URL = dataDir.appendingPathComponent("logs", isDirectory: true)
     static let lastRunLogURL: URL = logsDir.appendingPathComponent("last-run.log")
     static let mcpLogURL: URL = logsDir.appendingPathComponent("mcp.log")
+    static let agentLogURL: URL = logsDir.appendingPathComponent("agent.log")
     static let runsJsonlURL: URL = logsDir.appendingPathComponent("runs.jsonl")
     static let userConfigURL: URL = dataDir.appendingPathComponent("splash-config.json")
     static let configLockURL: URL = dataDir.appendingPathComponent(".config.lock")
+    static let splashLockURL: URL = dataDir.appendingPathComponent(".splash.lock")
     static let stateURL: URL = dataDir.appendingPathComponent("state.json")
     static let installInfoURL: URL = dataDir.appendingPathComponent("install-info.json")
     static let userAnimationsDir: URL = dataDir.appendingPathComponent("animations", isDirectory: true)
     static let lintCacheURL: URL = userAnimationsDir.appendingPathComponent(".lint-cache.json")
     static let diagnosticsDir: URL = dataDir.appendingPathComponent("diagnostics", isDirectory: true)
+
+    static let launchAgentLabel: String = "local.antigravity.splash-agent"
+    static let launchAgentPlistURL: URL = URL(fileURLWithPath: NSHomeDirectory())
+        .appendingPathComponent("Library/LaunchAgents/\(launchAgentLabel).plist")
 
     static let antigravityUserDataDir: URL = {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -75,7 +81,7 @@ enum SplashPaths {
         if let s = try? String(contentsOf: verFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
             return s
         }
-        return "3.0.1"
+        return "3.0.2"
     }
 }
 
@@ -109,6 +115,16 @@ final class SplashLogger {
             maxBytes = 1024 * 1024
             try? FileManager.default.createDirectory(at: SplashPaths.logsDir, withIntermediateDirectories: true)
             writeLocked("INFO", "=== AntigravitySplashMcp v\(SplashPaths.appVersion) started ===")
+        }
+    }
+
+    func initAgent() {
+        queue.sync {
+            logURL = SplashPaths.agentLogURL
+            mirrorStderr = false
+            maxBytes = 1024 * 1024
+            try? FileManager.default.createDirectory(at: SplashPaths.logsDir, withIntermediateDirectories: true)
+            writeLocked("INFO", "=== AntigravitySplashAgent v\(SplashPaths.appVersion) started (pid=\(ProcessInfo.processInfo.processIdentifier)) ===")
         }
     }
 
