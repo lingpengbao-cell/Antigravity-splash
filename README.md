@@ -4,6 +4,15 @@
 
 ---
 
+## 内置动画预览
+
+| `gemini-hello`（Hello 与四芒星） | `antigravity`（Antigravity 品牌流光） |
+| :---: | :---: |
+| ![gemini-hello 开机动画预览](docs/previews/gemini-hello.gif) | ![antigravity 开机动画预览](docs/previews/antigravity.gif) |
+| 单线花体 Hello 书写 → 四边光轨汇入 → 流光四芒星穿入界面 | 四色流光图标渐显展字 → 角标锚定 → Google 径向扫掠拼合 |
+
+---
+
 ## 核心特性
 
 - **内置 MCP App 管理面板（v3）**：零外部运行时依赖的原生 stdio MCP 服务端（Windows C# / macOS Swift），提供 13 个工具与自包含交互式面板（`ui://antigravity-splash/manager.html`），支持在 Antigravity 侧边栏（`aux_pane`）与左侧导航全页（`global`）中直接切换动画、可视化调参、实时预览、查看冷启动耗时趋势与导出诊断包。
@@ -45,7 +54,8 @@ Antigravity-splash/
 ├── ui/
 │   └── manager/                     # MCP App 管理面板源码（构建产物输出至 ui/dist/manager.html）
 ├── docs/
-│   └── ANIMATION-GUIDE.md           # 自定义动画包开发指南
+│   ├── ANIMATION-GUIDE.md           # 自定义动画包开发指南
+│   └── previews/                    # 内置开机动画 GIF 预览（gemini-hello.gif, antigravity.gif）
 ├── windows/
 │   ├── src/{Launcher,Mcp,Shared}/   # 模块化 C# + WebView2 COM 源码（零外部依赖）
 │   ├── build.ps1                    # 使用系统内置 csc.exe 编译启动器与 MCP 服务
