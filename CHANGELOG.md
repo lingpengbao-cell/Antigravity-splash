@@ -2,6 +2,15 @@
 
 All notable changes to `antigravity-splash` are documented in this file.
 
+## [3.0.1] - 2026-12-03
+
+### Fixed
+- **macOS Build & Swift 6 Compatibility**:
+  - Fixed bash heredoc syntax error in `tools/build-ui.sh` when building `ui/dist/manager.html`.
+  - Fixed argument label mismatch (`bundleId:`) in `macos/src/Launcher/main.swift` when calling `MacAppLocator.findAntigravityMainWindow`.
+  - Wrapped top-level statements in `macos/src/Mcp/McpServer.swift` inside `@main struct McpServerMain` so `AntigravitySplashMcp` compiles cleanly with `swiftc`.
+  - Marked macOS and tool shell scripts (`macos/*.sh`, `tools/*.sh`) as executable.
+
 ## [3.0.0] - 2026-12-03
 
 ### Added

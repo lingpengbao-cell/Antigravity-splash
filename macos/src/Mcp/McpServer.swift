@@ -213,40 +213,45 @@ func handleToolCall(_ params: [String: Any]) -> [String: Any] {
     }
 }
 
-SplashLogger.shared.initMcp()
-while let line = readLine(strippingNewline: true) {
-    if line.trimmingCharacters(in: .whitespaces).isEmpty { continue }
-    guard let req = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] else { continue }
-    guard let id = req["id"] else { continue }
-    let method = (req["method"] as? String) ?? ""
-    let params = (req["params"] as? [String: Any]) ?? [:]
-    switch method {
-    case "initialize":
-        let reqVer = (params["protocolVersion"] as? String) ?? ""
-        let ver = supportedProtocols.contains(reqVer) ? reqVer : supportedProtocols[0]
-        writeResp(id: id, result: [
-            "protocolVersion": ver,
-            "capabilities": ["tools": [:], "resources": [:]],
-            "serverInfo": ["name": "antigravity-splash-mcp", "version": SplashPaths.appVersion]
-        ])
-    case "ping":
-        writeResp(id: id, result: [:])
-    case "tools/list":
-        writeResp(id: id, result: handleToolsList())
-    case "tools/call":
-        writeResp(id: id, result: handleToolCall(params))
-    case "resources/list":
-        writeResp(id: id, result: ["resources": [[
-            "uri": managerUiUri, "name": "Antigravity Splash Manager",
-            "mimeType": managerUiMime, "_meta": ["ui": ["prefersBorder": false]]
-        ]]])
-    case "resources/read":
-        let html = (try? String(contentsOf: SplashPaths.uiHtmlURL, encoding: .utf8)) ?? "<!doctype html><html><body>manager.html missing</body></html>"
-        writeResp(id: id, result: ["contents": [[
-            "uri": managerUiUri, "mimeType": managerUiMime, "text": html,
-            "_meta": ["ui": ["prefersBorder": false]]
-        ]]])
-    default:
-        writeResp(id: id, errorCode: -32601, errorMsg: "Method not found: \(method)")
+@main
+struct McpServerMain {
+    static func main() {
+        SplashLogger.shared.initMcp()
+        while let line = readLine(strippingNewline: true) {
+            if line.trimmingCharacters(in: .whitespaces).isEmpty { continue }
+            guard let req = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] else { continue }
+            guard let id = req["id"] else { continue }
+            let method = (req["method"] as? String) ?? ""
+            let params = (req["params"] as? [String: Any]) ?? [:]
+            switch method {
+            case "initialize":
+                let reqVer = (params["protocolVersion"] as? String) ?? ""
+                let ver = supportedProtocols.contains(reqVer) ? reqVer : supportedProtocols[0]
+                writeResp(id: id, result: [
+                    "protocolVersion": ver,
+                    "capabilities": ["tools": [:], "resources": [:]],
+                    "serverInfo": ["name": "antigravity-splash-mcp", "version": SplashPaths.appVersion]
+                ])
+            case "ping":
+                writeResp(id: id, result: [:])
+            case "tools/list":
+                writeResp(id: id, result: handleToolsList())
+            case "tools/call":
+                writeResp(id: id, result: handleToolCall(params))
+            case "resources/list":
+                writeResp(id: id, result: ["resources": [[
+                    "uri": managerUiUri, "name": "Antigravity Splash Manager",
+                    "mimeType": managerUiMime, "_meta": ["ui": ["prefersBorder": false]]
+                ]]])
+            case "resources/read":
+                let html = (try? String(contentsOf: SplashPaths.uiHtmlURL, encoding: .utf8)) ?? "<!doctype html><html><body>manager.html missing</body></html>"
+                writeResp(id: id, result: ["contents": [[
+                    "uri": managerUiUri, "mimeType": managerUiMime, "text": html,
+                    "_meta": ["ui": ["prefersBorder": false]]
+                ]]])
+            default:
+                writeResp(id: id, errorCode: -32601, errorMsg: "Method not found: \(method)")
+            }
+        }
     }
 }

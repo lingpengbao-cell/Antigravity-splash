@@ -11,7 +11,7 @@ if ! command -v swiftc >/dev/null 2>&1; then
   exit 1
 fi
 
-VERSION="3.0.0"
+VERSION="3.0.1"
 if [ -f "${ROOT_DIR}/VERSION" ]; then
   VERSION="$(tr -d ' \t\r\n' < "${ROOT_DIR}/VERSION")"
 fi

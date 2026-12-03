@@ -237,7 +237,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     private func pollReadiness() {
         guard !finished else { return }
-        guard let found = MacAppLocator.findAntigravityMainWindow(targetBundleId: targetBundleId) else {
+        guard let found = MacAppLocator.findAntigravityMainWindow(bundleId: targetBundleId) else {
             candidateWinNum = nil; candidateFirstSeen = nil; return
         }
         if candidateWinNum != found.windowNumber {

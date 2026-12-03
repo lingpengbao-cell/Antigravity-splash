@@ -6,7 +6,7 @@ ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 DATA_DIR="${HOME}/Library/Application Support/AntigravitySplash"
 USER_CFG="${DATA_DIR}/splash-config.json"
 
-VERSION="3.0.0"
+VERSION="3.0.1"
 if [ -f "${ROOT_DIR}/VERSION" ]; then
   VERSION="$(tr -d ' \t\r\n' < "${ROOT_DIR}/VERSION")"
 fi
