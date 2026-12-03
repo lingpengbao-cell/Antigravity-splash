@@ -1,57 +1,79 @@
-# Antigravity 开机动画启动器 & 插件（v2）
+# Antigravity 开机动画启动器 & 插件（v3.0.1）
 
-面向 **Antigravity 2.0 桌面端** 的无损原生开机动画启动器：完全不修改宿主 `app.asar`，抗客户端自动更新，支持 **Windows 10/11（x64）** 与 **macOS 12+（arm64 / x86_64）**。
+面向 **Antigravity 2.0 桌面端** 的无损原生开机动画启动器与管理插件：完全不修改宿主 `app.asar`，抗客户端自动更新，支持 **Windows 10/11（x64）** 与 **macOS 12+（arm64 / x86_64）**。
 
-## v2 核心特性
+---
 
-- **就绪门控退场**：异步拉起 Antigravity 后，原生端每 100ms 轮询主窗口就绪（稳定期 250ms）；若动画播完最短展示时主窗口仍未就绪，四芒星无缝进入**呼吸等待**，就绪后平滑穿入退场并聚焦主窗口；超时（`maxWaitForAppMs`）与看门狗（`watchdogMs`）均优雅淡出，永不生硬闪关。
-- **跟随主窗口模式（`matchApp`，默认）**：按 `state.json` 自学习缓存 → Antigravity `window_state.json` / `storage.json` → 当前屏 80% 居中兜底三级定位，退场时正好露出 Antigravity 主窗口；Windows 11 与 macOS 自动圆角；偏差 > 8px 时自动 ≤200ms 缓动对齐校正。保留 `fullscreen` 全屏模式可选。
-- **浅色 / 深色主题适配**：自动探测 Antigravity 2.0 界面底色（`app_storage.json` / `settings.json`）与系统主题；浅色主题白光穿入 `#FFFFFF`，深色主题彩色星芒穿入 `#1F1F1F`，无纯白强闪。
+## 核心特性
+
+- **内置 MCP App 管理面板（v3）**：零外部运行时依赖的原生 stdio MCP 服务端（Windows C# / macOS Swift），提供 13 个工具与自包含交互式面板（`ui://antigravity-splash/manager.html`），支持在 Antigravity 侧边栏（`aux_pane`）与左侧导航全页（`global`）中直接切换动画、可视化调参、实时预览、查看冷启动耗时趋势与导出诊断包。
+- **多动画包架构与内置动画库（`apiVersion = 1`）**：
+  - 共享运行时（`assets/runtime/`）与动画包（`assets/animations/<id>/`）解耦，开箱内置 3 套动画：
+    - `gemini-hello`（默认）：经典单线花体 Hello 书写，四边光轨汇入勾勒流光四芒星并穿入界面。
+    - `antigravity`：四色流光 Antigravity 图标渐显展字，随后角标锚定与 Google 径向扫掠拼合。
+    - `pulse-dots`：Google 四色光点旋转汇聚成流光光球，再放大穿入界面。
+  - 支持 `fixed`（固定）、`random`（随机）、`sequence`（顺序轮播）、`daily`（每日轮换）四种选择策略，以及按动画独立的时长与参数覆写；生产异常时自动回退至 `gemini-hello`（`compact`）。
+  - 提供 `_template` 模板、`tools/new-animation.{sh,ps1}` 脚手架与 `--dev` 开发调试台（时间轴拖动、4 种窗口尺寸预设、性能 HUD 与 5 项自动 Lint 校验）。
+- **就绪门控退场**：异步拉起 Antigravity 后，原生端每 100ms 轮询主窗口就绪（稳定期 250ms）；若动画播完最短展示时主窗口仍未就绪，无缝进入呼吸等待，就绪后平滑退场并聚焦主窗口；超时（`maxWaitForAppMs`）与看门狗（`watchdogMs`）均优雅淡出，永不生硬闪关。
+- **跟随主窗口模式（`matchApp`，默认）**：按 `state.json` 自学习缓存 → Antigravity `window_state.json` / `storage.json` → 当前屏 80% 居中兜底三级定位，退场时正好露出 Antigravity 主窗口；Windows 11 与 macOS 自动圆角；偏差 > 8px 时自动缓动对齐校正。保留 `fullscreen` 全屏模式可选。
+- **浅色 / 深色主题适配**：自动探测 Antigravity 2.0 界面底色（`app_storage.json` / `settings.json`）与系统主题；浅色主题柔和穿入 `#FFFFFF`，深色主题穿入 `#1F1F1F`，无纯白强闪。
 - **多种播放模式与无障碍**：
-  - `auto`（默认）：前 3 次播放 `full`（~4.6s），第 4 次起自动切换 `compact`（~2.8s，跳过 Hello 段）。
-  - `minimal`（~0.55s）：四芒星直接淡入并淡出，无缩放与全屏白光；系统开启"减少动态效果"时自动启用。
-- **高性能降采样渲染管线**：白色柔光管线降采样至 0.5x，每帧 `ctx.filter` 从 ~15 次降至 ≤ 3 次，4K 核显帧耗时远低于 12ms；取消逐帧 IPC 改由原生端执行 60Hz / `NSAnimationContext` 淡出。
-- **Windows 任务栏图标合并（AUMID）**：自动从原快捷方式或运行中主窗口采集 `System.AppUserModel.ID` 并写入新快捷方式，防止任务栏出现双图标；支持 `-Status` 状态诊断与 `-Repair` 一键修复。
-- **配置外置与 v1 自动迁移**：用户配置与日志统一放在用户数据目录（Windows `%LOCALAPPDATA%\AntigravitySplash\`，macOS `~/Library/Application Support/AntigravitySplash/`），不再修改 macOS `.app` 包内文件（不破坏签名）；自动迁移旧版 v1 配置并生成 `.v1.bak` 备份。
+  - `auto`（默认）：每个动画前 3 次播放 `full`，第 4 次起自动切换 `compact`（跳过开场段）。
+  - `minimal`（~0.55s）：极简淡入淡出，系统开启「减少动态效果」时自动启用。
+  - 任意时刻点击窗口或按 `Esc` / `Space` 均可平滑跳过。
+- **安全资源加载与高性能原生淡出**：Windows 采用 WebView2 虚拟主机映射（兼容旧版自动回退 inline），macOS 采用 `WKURLSchemeHandler`（`agsplash://`）配合路径穿越防护；淡出由原生端 60Hz / `NSAnimationContext` 执行。
+- **外置配置 v3、Schema 校验与自动迁移**：用户配置统一存放在用户数据目录（不改动 macOS `.app` 签名），支持 `config.schema.json` 校验、跨进程写入锁与 v1/v2 配置自动迁移备份；Windows 端自动采集并写入 AUMID 防止任务栏双图标。
 
 ---
 
 ## 目录结构
 
 ```text
-antigravity-splash/
-├── VERSION                          # 唯一版本号来源
+Antigravity-splash/
+├── VERSION                          # 唯一版本号来源（当前 3.0.1）
 ├── CHANGELOG.md
 ├── README.md
+├── config.schema.json               # v3 配置 JSON Schema（双端共用）
 ├── splash-config.default.json       # 只读默认配置模板
 ├── assets/
-│   └── splash.html                  # 唯一动画源（双端生产与浏览器预览共用）
+│   ├── runtime/                     # 双端共用运行时（host.html, dev.html, runtime.js, lib.js, runtime.css）
+│   └── animations/
+│       ├── gemini-hello/            # 内置动画：Hello 与四芒星
+│       ├── antigravity/             # 内置动画：Antigravity 品牌流光
+│       ├── pulse-dots/              # 内置动画：四色光点汇聚
+│       └── _template/               # 自定义动画包模板
+├── ui/
+│   └── manager/                     # MCP App 管理面板源码（构建产物输出至 ui/dist/manager.html）
+├── docs/
+│   └── ANIMATION-GUIDE.md           # 自定义动画包开发指南
 ├── windows/
-│   ├── src/*.cs                     # 模块化 C# + WebView2 COM 源码（零外部依赖）
-│   ├── build.ps1                    # 使用系统内置 csc.exe 编译
-│   ├── install.ps1                  # 部署到 %LOCALAPPDATA%\AntigravitySplash\app\、写入 AUMID、支持 -Status/-Repair
+│   ├── src/{Launcher,Mcp,Shared}/   # 模块化 C# + WebView2 COM 源码（零外部依赖）
+│   ├── build.ps1                    # 使用系统内置 csc.exe 编译启动器与 MCP 服务
+│   ├── install.ps1                  # 部署运行时、写入 AUMID 快捷方式、部署插件，支持 -Status/-Repair
 │   └── uninstall.ps1                # 逐字节还原原版快捷方式（可选 -RemoveAppData / -RemovePlugin）
 ├── macos/
-│   ├── src/*.swift                  # 原生 Swift + AppKit + WKWebView 源码
-│   ├── build-macos.sh
-│   ├── install-macos.sh             # 自动迁移旧包内 v1 配置、构建签名、部署插件
-│   └── uninstall-macos.sh
-├── plugin/                          # Antigravity 原生插件（含无硬编码路径的 v2 Skill）
+│   ├── src/{Launcher,Mcp,Shared}/   # 原生 Swift + AppKit + WKWebView 源码
+│   ├── build-macos.sh               # 构建管理面板、编译双原生二进制并 Ad-hoc 签名
+│   ├── install-macos.sh             # 自动迁移旧配置、构建安装 .app、部署插件与 MCP 配置
+│   ├── uninstall-macos.sh           # 移除 .app（可选 --remove-app-data / --remove-plugin）
+│   └── MACOS-HANDOVER-TEST.md       # macOS 实机验收测试清单
+├── plugin/                          # Antigravity 原生插件（v3 Skill + MCP 配置模板）
 │   ├── plugin.json
+│   ├── mcp_config.template.json
 │   ├── README.md
 │   ├── assets/logo.svg
 │   └── skills/antigravity-splash/SKILL.md
-├── tools/
-│   ├── package.ps1                  # 生成 dist/antigravity-splash-<ver>.zip
-│   └── package.sh
-└── dist/                            # 打包输出目录（已加入 .gitignore）
+└── tools/
+    ├── build-ui.{ps1,sh}            # 打包单文件 manager.html
+    ├── new-animation.{ps1,sh}       # 创建自定义动画包脚手架
+    └── package.{ps1,sh}             # 生成发布压缩包至 dist/
 ```
 
 ---
 
 ## Windows 快速开始
 
-1. **安装部署**（自动编译、部署到 `%LOCALAPPDATA%\AntigravitySplash\app\`、无损备份并更新桌面/开始菜单快捷方式与 AUMID、同步插件）：
+1. **安装部署**（自动编译启动器与 MCP 服务、部署到 `%LOCALAPPDATA%\AntigravitySplash\app\`、无损备份并更新桌面/开始菜单快捷方式与 AUMID、同步插件）：
    ```powershell
    .\windows\install.ps1
    # 若全机开始菜单也存在 Antigravity.lnk，以管理员身份运行：
@@ -66,58 +88,82 @@ antigravity-splash/
    ```powershell
    $exe = "$env:LOCALAPPDATA\AntigravitySplash\app\AntigravitySplash.exe"
    & $exe --preview
+   & $exe --preview --animation antigravity --mode full --debug
    & $exe --preview --mode compact --theme dark --simulate-ready-ms 5000 --debug
-   & $exe --preview --mode minimal
+   & $exe --dev --animation gemini-hello
    ```
 4. **无损卸载**（逐字节还原原版快捷方式）：
    ```powershell
    .\windows\uninstall.ps1
-   # 如需同时清除配置、日志与运行时：
-   .\windows\uninstall.ps1 -RemoveAppData
+   # 如需同时清除配置、日志、运行时或插件：
+   .\windows\uninstall.ps1 -RemoveAppData -RemovePlugin
    ```
 
 ---
 
 ## macOS 快速开始
 
-1. **一键安装**（自动迁移旧版 `.app` 包内配置、构建签名 `AntigravitySplash.app` 并部署插件）：
+1. **一键编译与安装**（需要 Xcode Command Line Tools：`xcode-select --install`；自动构建管理面板、编译 `AntigravitySplash` 与 `AntigravitySplashMcp`、Ad-hoc 签名并部署插件）：
    ```bash
-   chmod +x macos/*.sh
+   chmod +x macos/*.sh tools/*.sh
    ./macos/install-macos.sh
    ```
+   > 安装完成后重启 Antigravity（或重新加载 `antigravity-splash` 插件的 MCP 服务），即可在侧边栏 / 左侧导航打开 **开机动画** 管理面板。
 2. **程序坞（Dock）推荐用法**：
-   > macOS 上启动器进程与 Antigravity 主进程分属不同 App Bundle，同时运行时程序坞会同时出现两个图标（系统机制限制）。建议**仅将 `AntigravitySplash.app` 固定在程序坞，取消固定原版 `Antigravity.app`**，点击固定图标即可冷启动播放动画。
-3. **预览与卸载**：
+   > macOS 上启动器进程与 Antigravity 主进程分属不同 App Bundle，同时运行时程序坞会短暂出现两个图标（系统机制限制）。建议**仅将 `/Applications/AntigravitySplash.app` 固定在程序坞，取消固定原版 `Antigravity.app`**，点击固定图标即可冷启动播放动画。
+3. **预览、调试台与卸载**：
    ```bash
-   /Applications/AntigravitySplash.app/Contents/MacOS/AntigravitySplash --preview --debug
+   BIN="/Applications/AntigravitySplash.app/Contents/MacOS/AntigravitySplash"
+   "$BIN" --preview --debug
+   "$BIN" --preview --animation antigravity --mode full --debug
+   "$BIN" --dev --animation gemini-hello
    ./macos/uninstall-macos.sh [--remove-app-data] [--remove-plugin]
    ```
 
 ---
 
-## 预览参数（双端一致）
+## 预览与开发台参数（双端一致）
 
 | 参数 | 说明 |
 |---|---|
-| `--preview` | 预览模式：不拉起反重力、不检查冷启动、不计入 `playCount` |
+| `--preview` | 预览模式：不拉起 Antigravity、不检查冷启动、不计入 `playCount` |
+| `--dev` | 启动带标题栏的动画开发调试台（`dev.html`），支持时间轴拖动与自动 Lint |
+| `--animation <id>` | 临时指定播放某个内置或用户动画包（如 `gemini-hello`、`antigravity`、`pulse-dots`） |
 | `--mode full\|compact\|minimal` | 指定播放模式 |
 | `--theme light\|dark` | 指定退场主题 |
 | `--window matchApp\|fullscreen` | 指定窗口模式 |
-| `--simulate-ready-ms <n>` | 预览时模拟反重力在 `n` 毫秒后就绪，用于检验呼吸等待状态 |
+| `--simulate-ready-ms <n>` | 预览时模拟 Antigravity 在 `n` 毫秒后就绪，用于检验呼吸等待状态 |
 | `--rate <x>` | 播放倍速（如 `0.5`、`2.0`） |
 | `--debug` | 左上角显示阶段、FPS 与单帧渲染耗时 |
 | `--force-splash` | 非预览模式下忽略冷启动判定强制播放 |
 
-也可直接在浏览器打开 `assets/splash.html` 进行调试，支持同名 URL 参数，例如：
-`assets/splash.html?mode=compact&theme=dark&readyMs=3000&rate=0.5&debug=1`
+---
+
+## 自定义动画开发
+
+使用脚手架在用户动画目录快速生成新动画包，再用 `--dev` 调试台实时开发与校验：
+
+```bash
+# macOS / Linux
+./tools/new-animation.sh my-splash
+
+# Windows PowerShell
+.\tools\new-animation.ps1 my-splash
+```
+
+完整的动画包目录规范、生命周期 API（`apiVersion = 1`）、`manifest.json` 参数声明与主题适配指南请参见 [docs/ANIMATION-GUIDE.md](docs/ANIMATION-GUIDE.md)。
 
 ---
 
-## 配置与日志位置
+## 配置、用户动画与日志位置
 
 | 项目 | Windows | macOS |
 |---|---|---|
 | 用户配置 | `%LOCALAPPDATA%\AntigravitySplash\splash-config.json` | `~/Library/Application Support/AntigravitySplash/splash-config.json` |
 | 状态缓存 | `%LOCALAPPDATA%\AntigravitySplash\state.json` | `~/Library/Application Support/AntigravitySplash/state.json` |
-| 最近日志 | `%LOCALAPPDATA%\AntigravitySplash\logs\last-run.log` | `~/Library/Application Support/AntigravitySplash/logs/last-run.log` |
-| 启动统计 | `%LOCALAPPDATA%\AntigravitySplash\logs\runs.jsonl` | `~/Library/Application Support/AntigravitySplash/logs/runs.jsonl` |
+| 用户动画包 | `%LOCALAPPDATA%\AntigravitySplash\animations\<id>\` | `~/Library/Application Support/AntigravitySplash/animations/<id>/` |
+| 启动器日志 | `%LOCALAPPDATA%\AntigravitySplash\logs\last-run.log` | `~/Library/Application Support/AntigravitySplash/logs/last-run.log` |
+| MCP 服务日志 | `%LOCALAPPDATA%\AntigravitySplash\logs\mcp.log` | `~/Library/Application Support/AntigravitySplash/logs/mcp.log` |
+| 冷启动统计 | `%LOCALAPPDATA%\AntigravitySplash\logs\runs.jsonl` | `~/Library/Application Support/AntigravitySplash/logs/runs.jsonl` |
+| 诊断导出包 | `%LOCALAPPDATA%\AntigravitySplash\diagnostics\` | `~/Library/Application Support/AntigravitySplash/diagnostics/` |
+| Antigravity 插件 | `%USERPROFILE%\.gemini\config\plugins\antigravity-splash\` | `~/.gemini/config/plugins/antigravity-splash/` |
