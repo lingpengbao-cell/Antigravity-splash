@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' https://user.agsplash.example agsplash://user; style-src 'self' 'unsafe-inline' https://user.agsplash.example agsplash://user; img-src 'self' https://user.agsplash.example agsplash://user data: blob:; font-src 'self' https://user.agsplash.example agsplash://user data:; media-src 'self' https://user.agsplash.example agsplash://user blob:; connect-src 'self' https://user.agsplash.example agsplash://user;" />
+  <title>Antigravity Splash Dev Harness</title>
+  <link rel="stylesheet" href="runtime.css" />
+  <style>
+    body { background: #121216; color: #e6edf3; display: flex; flex-direction: column; height: 100vh; overflow: hidden; user-select: text; }
+    #dev-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; background: #1c1d24; border-bottom: 1px solid #2e303c; font-size: 12px; z-index: 10; }
+    #dev-bar label { display: inline-flex; align-items: center; gap: 4px; color: #a8b0c0; }
+    #dev-bar select, #dev-bar input[type="number"], #dev-bar button { background: #262834; color: #e6edf3; border: 1px solid #3a3d4e; border-radius: 5px; padding: 4px 8px; font-size: 12px; cursor: pointer; }
+    #dev-bar button:hover { background: #323546; }
+    #dev-bar button.primary { background: #2563eb; border-color: #3b82f6; color: #fff; }
+    #dev-main { flex: 1; display: flex; overflow: hidden; }
+    #stage-wrap { flex: 1; display: flex; align-items: center; justify-content: center; background: #0b0b0e; overflow: hidden; position: relative; padding: 16px; }
+    #stage-box { position: relative; background: #000; box-shadow: 0 0 0 1px #333, 0 16px 40px rgba(0,0,0,0.6); transform-origin: center center; overflow: hidden; }
+    #ag-splash-overlay { position: absolute !important; inset: 0 !important; z-index: 1 !important; }
+    #side-panel { width: 320px; background: #181920; border-left: 1px solid #2e303c; display: flex; flex-direction: column; overflow-y: auto; padding: 12px; gap: 12px; font-size: 12px; }
+    .panel-card { background: #20222c; border: 1px solid #2f3242; border-radius: 8px; padding: 10px; }
+    .panel-card h4 { margin-bottom: 8px; font-size: 12px; color: #9fb0c8; text-transform: uppercase; letter-spacing: 0.5px; }
+    .metric-row { display: flex; justify-content: space-between; padding: 2px 0; font-family: ui-monospace, Consolas, monospace; }
+    #timeline-bar { display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: #1c1d24; border-top: 1px solid #2e303c; font-size: 12px; }
+    #scrub-range { flex: 1; }
+    #lint-list { display: flex; flex-direction: column; gap: 6px; }
+    .lint-item { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; padding: 6px 8px; border-radius: 5px; background: #181920; }
+    .badge { padding: 2px 6px; border-radius: 4px; font-weight: 600; font-size: 11px; flex-shrink: 0; }
+    .badge.pass { background: #14532d; color: #86efac; }
+    .badge.warn { background: #713f12; color: #fde047; }
+    .badge.fail { background: #7f1d1d; color: #fca5a5; }
+    #error-box { background: #3b1219; border: 1px solid #ef4444; color: #fecaca; padding: 8px; border-radius: 6px; font-family: ui-monospace, Consolas, monospace; font-size: 11px; white-space: pre-wrap; display: none; }
+  </style>
+</head>
+<body>
+  <div id="dev-bar">
+    <label>动画 <select id="sel-anim"></select></label>
+    <label>模式
+      <select id="sel-mode">
+        <option value="full">full</option>
+        <option value="compact">compact</option>
+        <option value="minimal">minimal</option>
+      </select>
+    </label>
+    <label>主题
+      <select id="sel-theme">
+        <option value="light">light</option>
+        <option value="dark">dark</option>
+      </select>
+    </label>
+    <label>倍速
+      <select id="sel-rate">
+        <option value="0.25">0.25x</option>
+        <option value="0.5">0.5x</option>
+        <option value="1" selected>1.0x</option>
+        <option value="1.5">1.5x</option>
+        <option value="2">2.0x</option>
+      </select>
+    </label>
+    <label>尺寸
+      <select id="sel-size">
+        <option value="1920x1080">1920×1080</option>
+        <option value="1440x900" selected>1440×900</option>
+        <option value="480x800">480×800</option>
+        <option value="3840x2160">3840×2160 (4K)</option>
+      </select>
+    </label>
+    <label>等待(ms) <input id="inp-wait" type="number" min="0" max="15000" step="200" value="1200" style="width:70px" /></label>
+    <button id="btn-ready" type="button">模拟 app-ready</button>
+    <button id="btn-reload" type="button">重新加载</button>
+    <button id="btn-lint" type="button" class="primary">运行自动检查</button>
+    <label><input id="chk-fallback" type="checkbox" /> 模拟生产兜底</label>
+  </div>
+
+  <div id="dev-main">
+    <div id="stage-wrap">
+      <div id="stage-box">
+        <div id="ag-splash-overlay">
+          <div id="ag-anim-root"></div>
+          <canvas id="ag-splash-canvas"></canvas>
+          <div class="ag-skip-hint">点击、Esc 或空格跳过</div>
+        </div>
+      </div>
+    </div>
+    <div id="side-panel">
+      <div id="error-box"></div>
+      <div class="panel-card">
+        <h4>性能面板</h4>
+        <div class="metric-row"><span>阶段</span><span id="m-phase">-</span></div>
+        <div class="metric-row"><span>时间轴 t</span><span id="m-t">0 ms</span></div>
+        <div class="metric-row"><span>FPS</span><span id="m-fps">0</span></div>
+        <div class="metric-row"><span>单帧耗时</span><span id="m-last">0.00 ms</span></div>
+        <div class="metric-row"><span>平均帧耗时</span><span id="m-avg">0.00 ms</span></div>
+        <div class="metric-row"><span>最大帧耗时</span><span id="m-max">0.00 ms</span></div>
+      </div>
+      <div class="panel-card">
+        <h4>自动检查 (§3.7)</h4>
+        <div id="lint-list"><div style="color:#8b949e">点击“运行自动检查”开始验证。</div></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="timeline-bar">
+    <button id="btn-play" type="button">暂停</button>
+    <button id="btn-restart" type="button">重播</button>
+    <input id="scrub-range" type="range" min="0" max="5000" value="0" step="10" />
+    <span id="scrub-label" style="min-width:140px;text-align:right;font-family:monospace">0 / 0 ms</span>
+  </div>
+
+  <script>window.__AG_SPLASH_DEV_HARNESS__ = true;</script>
+  <script src="lib.js"></script>
+  <script src="runtime.js"></script>
+  <script>
+  (function () {
+    'use strict';
+
+    var injected = window.__AG_SPLASH_CONFIG__ || {};
+    var catalog = Array.isArray(injected.devCatalog) && injected.devCatalog.length > 0
+      ? injected.devCatalog
+      : (injected.resolvedAnimation ? [injected.resolvedAnimation] : []);
+
+    var selAnim = document.getElementById('sel-anim');
+    var selMode = document.getElementById('sel-mode');
+    var selTheme = document.getElementById('sel-theme');
+    var selRate = document.getElementById('sel-rate');
+    var selSize = document.getElementById('sel-size');
+    var inpWait = document.getElementById('inp-wait');
+    var chkFallback = document.getElementById('chk-fallback');
+    var stageWrap = document.getElementById('stage-wrap');
+    var stageBox = document.getElementById('stage-box');
+    var scrubRange = document.getElementById('scrub-range');
+    var scrubLabel = document.getElementById('scrub-label');
+    var btnPlay = document.getElementById('btn-play');
+    var errorBox = document.getElementById('error-box');
+    var lintList = document.getElementById('lint-list');
+
+    catalog.forEach(function (spec) {
+      var opt = document.createElement('option');
+      opt.value = spec.id;
+      opt.textContent = spec.id;
+      selAnim.appendChild(opt);
+    });
+    if (injected.resolvedAnimation && injected.resolvedAnimation.id) {
+      selAnim.value = injected.resolvedAnimation.id;
+    }
+    if (injected.resolvedTheme) selTheme.value = injected.resolvedTheme;
+    if (injected.resolvedPlayMode) selMode.value = injected.resolvedPlayMode;
+
+    var stageW = 1440, stageH = 900;
+    var isPaused = false;
+    var readyTimer = null;
+
+    var rtOptions = {
+      config: injected,
+      devHarness: true,
+      simulateProductionFallback: false,
+      onError: function (info) {
+        errorBox.style.display = 'block';
+        errorBox.textContent = '[' + info.stage + '] ' + info.animationId + '\n' + info.message;
+      },
+      onLoaded: function (info) {
+        errorBox.style.display = 'none';
+        var tl = info.timeline;
+        var waitDur = Math.max(0, Number(inpWait.value) || 0);
+        var total = tl.gateAt + waitDur + tl.exitMs;
+        scrubRange.max = String(Math.max(100, Math.round(total)));
+      },
+      onMetrics: function (m) {
+        document.getElementById('m-phase').textContent = m.phase;
+        document.getElementById('m-t').textContent = Math.round(m.t) + ' ms';
+        document.getElementById('m-fps').textContent = m.fps.toFixed(0);
+        document.getElementById('m-last').textContent = m.lastFrameMs.toFixed(2) + ' ms';
+        document.getElementById('m-avg').textContent = m.avgFrameMs.toFixed(2) + ' ms';
+        document.getElementById('m-max').textContent = m.maxFrameMs.toFixed(2) + ' ms';
+        if (!isPaused) {
+          scrubRange.value = String(Math.round(m.t + m.waitMs));
+          scrubLabel.textContent = Math.round(m.t + m.waitMs) + ' / ' + scrubRange.max + ' ms';
+        }
+      },
+      onComplete: function () {
+        isPaused = true;
+        btnPlay.textContent = '播放';
+      }
+    };
+
+    var rt = window.AGSplashRuntime.create(rtOptions);
+
+    function applyStageSize(w, h) {
+      stageW = w;
+      stageH = h;
+      stageBox.style.width = w + 'px';
+      stageBox.style.height = h + 'px';
+      var availW = Math.max(100, stageWrap.clientWidth - 32);
+      var availH = Math.max(100, stageWrap.clientHeight - 32);
+      var scale = Math.min(1, availW / w, availH / h);
+      stageBox.style.transform = 'scale(' + scale.toFixed(4) + ')';
+      rt.resize(w, h, 1);
+    }
+
+    function getSelectedSpec() {
+      var id = selAnim.value;
+      for (var i = 0; i < catalog.length; i++) {
+        if (catalog[i].id === id) return catalog[i];
+      }
+      return catalog[0];
+    }
+
+    function startPlayback() {
+      if (readyTimer) { clearTimeout(readyTimer); readyTimer = null; }
+      var spec = getSelectedSpec();
+      if (!spec) return;
+      rtOptions.simulateProductionFallback = chkFallback.checked;
+      rt.setTheme(selTheme.value);
+      rt.setPlaybackRate(Number(selRate.value) || 1);
+      isPaused = false;
+      btnPlay.textContent = '暂停';
+      rt.setPaused(false);
+      var waitDur = Math.max(0, Number(inpWait.value) || 0);
+      if (waitDur > 0) {
+        rt.setAppReady(false);
+        readyTimer = setTimeout(function () { rt.setAppReady(true); }, waitDur);
+      } else {
+        rt.setAppReady(true);
+      }
+      rt.loadAndStart(spec, selMode.value, false);
+    }
+
+    selAnim.addEventListener('change', startPlayback);
+    selMode.addEventListener('change', startPlayback);
+    selTheme.addEventListener('change', function () {
+      rt.setTheme(selTheme.value);
+      if (isPaused) rt.renderAtTime(Number(scrubRange.value), Number(inpWait.value) || 0, true);
+    });
+    selRate.addEventListener('change', function () { rt.setPlaybackRate(Number(selRate.value) || 1); });
+    selSize.addEventListener('change', function () {
+      var parts = selSize.value.split('x');
+      applyStageSize(Number(parts[0]), Number(parts[1]));
+      if (isPaused) rt.renderAtTime(Number(scrubRange.value), Number(inpWait.value) || 0, true);
+    });
+    document.getElementById('btn-ready').addEventListener('click', function () { rt.setAppReady(true); });
+    document.getElementById('btn-reload').addEventListener('click', startPlayback);
+    document.getElementById('btn-restart').addEventListener('click', startPlayback);
+    btnPlay.addEventListener('click', function () {
+      isPaused = !isPaused;
+      btnPlay.textContent = isPaused ? '播放' : '暂停';
+      rt.setPaused(isPaused);
+    });
+    scrubRange.addEventListener('input', function () {
+      isPaused = true;
+      btnPlay.textContent = '播放';
+      rt.setPaused(true);
+      var v = Number(scrubRange.value);
+      scrubLabel.textContent = v + ' / ' + scrubRange.max + ' ms';
+      rt.renderAtTime(v, Number(inpWait.value) || 0, true);
+    });
+
+    window.addEventListener('resize', function () { applyStageSize(stageW, stageH); });
+
+    function hashCanvas(c) {
+      var ctx = c.getContext('2d');
+      var data = ctx.getImageData(0, 0, c.width, c.height).data;
+      var h = 2166136261 >>> 0;
+      var step = Math.max(4, Math.floor(data.length / 4096) * 4);
+      for (var i = 0; i < data.length; i += step) {
+        h ^= data[i]; h = Math.imul(h, 16777619) >>> 0;
+        h ^= data[i + 1]; h = Math.imul(h, 16777619) >>> 0;
+        h ^= data[i + 2]; h = Math.imul(h, 16777619) >>> 0;
+        h ^= data[i + 3]; h = Math.imul(h, 16777619) >>> 0;
+      }
+      return h >>> 0;
+    }
+
+    function runLint() {
+      var spec = getSelectedSpec();
+      if (!spec) return;
+      isPaused = true;
+      btnPlay.textContent = '播放';
+      rt.setPaused(true);
+
+      var checks = [];
+      var st = rt.getState();
+      var tl = st.timeline;
+      var c = st.canvas;
+      var g = c.getContext('2d');
+
+      // 1. Determinism
+      try {
+        applyStageSize(960, 540);
+        rt.renderAtTime(tl.holdStart + tl.holdMinMs * 0.5, 0, true);
+        var h1 = hashCanvas(c);
+        rt.renderAtTime(tl.holdStart + tl.holdMinMs * 0.5, 0, true);
+        var h2 = hashCanvas(c);
+        checks.push({ id: 'determinism', name: '确定性', status: h1 === h2 ? 'pass' : 'fail', detail: h1 === h2 ? '像素哈希一致' : '两次渲染不一致' });
+      } catch (e) {
+        checks.push({ id: 'determinism', name: '确定性', status: 'fail', detail: String(e) });
+      }
+
+      // 2. Exit final state (full / compact)
+      try {
+        var exitOk = true;
+        var exitDetail = '5 点采样均匹配 bloomColor';
+        if (st.mode !== 'minimal') {
+          var b = st.bloomColor;
+          rt.renderAtTime(tl.gateAt + tl.exitMs, 0, true);
+          var pts = [[2, 2], [c.width - 3, 2], [2, c.height - 3], [c.width - 3, c.height - 3], [Math.floor(c.width / 2), Math.floor(c.height / 2)]];
+          for (var pi = 0; pi < pts.length; pi++) {
+            var px = g.getImageData(pts[pi][0], pts[pi][1], 1, 1).data;
+            if (Math.abs(px[0] - b.r) > 3 || Math.abs(px[1] - b.g) > 3 || Math.abs(px[2] - b.b) > 3) {
+              exitOk = false;
+              exitDetail = '采样点(' + pts[pi][0] + ',' + pts[pi][1] + ') RGB=' + px[0] + ',' + px[1] + ',' + px[2] + ' != ' + b.r + ',' + b.g + ',' + b.b;
+              break;
+            }
+          }
+        }
+        checks.push({ id: 'exit-final', name: '退场终态', status: exitOk ? 'pass' : 'fail', detail: exitDetail });
+      } catch (e) {
+        checks.push({ id: 'exit-final', name: '退场终态', status: 'fail', detail: String(e) });
+      }
+
+      // 3. Frame time at 1920x1080 dpr=1
+      try {
+        applyStageSize(1920, 1080);
+        var totalT = tl.gateAt + tl.exitMs;
+        var samples = 24;
+        var sumMs = 0, maxMs = 0;
+        for (var si = 0; si < samples; si++) {
+          var t0 = performance.now();
+          rt.renderAtTime((totalT * si) / (samples - 1), 0, true);
+          var d = performance.now() - t0;
+          sumMs += d;
+          if (d > maxMs) maxMs = d;
+        }
+        var avgMs = sumMs / samples;
+        var perfStatus = (avgMs <= 8 && maxMs <= 16) ? 'pass' : ((avgMs <= 14 && maxMs <= 28) ? 'warn' : 'fail');
+        checks.push({ id: 'frame-time', name: '帧耗时(1080p)', status: perfStatus, detail: 'avg=' + avgMs.toFixed(2) + 'ms, max=' + maxMs.toFixed(2) + 'ms' });
+      } catch (e) {
+        checks.push({ id: 'frame-time', name: '帧耗时(1080p)', status: 'fail', detail: String(e) });
+      }
+
+      // 4. Size adaptation
+      try {
+        var presets = [[1920, 1080], [1440, 900], [480, 800], [3840, 2160]];
+        var sizeOk = true, sizeDetail = '4 种尺寸均通过且非空白';
+        for (var ri = 0; ri < presets.length; ri++) {
+          applyStageSize(presets[ri][0], presets[ri][1]);
+          rt.renderAtTime(tl.gateAt, 0, true);
+          var dArr = g.getImageData(0, 0, c.width, c.height).data;
+          var nonBlack = false;
+          for (var di = 0; di < dArr.length; di += 64) {
+            if (dArr[di] > 4 || dArr[di + 1] > 4 || dArr[di + 2] > 4) { nonBlack = true; break; }
+          }
+          var rootHas = document.getElementById('ag-anim-root').children.length > 0;
+          if (!nonBlack && !rootHas) {
+            sizeOk = false;
+            sizeDetail = presets[ri][0] + 'x' + presets[ri][1] + ' hold 阶段画面为空白';
+            break;
+          }
+        }
+        checks.push({ id: 'size-adapt', name: '尺寸适应', status: sizeOk ? 'pass' : 'fail', detail: sizeDetail });
+      } catch (e) {
+        checks.push({ id: 'size-adapt', name: '尺寸适应', status: 'fail', detail: String(e) });
+      }
+
+      // 5. Mode coverage
+      try {
+        var modes = (spec.manifest && Array.isArray(spec.manifest.modes)) ? spec.manifest.modes : ['full'];
+        checks.push({ id: 'modes', name: '模式覆盖', status: 'pass', detail: '已声明模式: ' + modes.join(', ') });
+      } catch (e) {
+        checks.push({ id: 'modes', name: '模式覆盖', status: 'fail', detail: String(e) });
+      }
+
+      // Restore selected size
+      var curSize = selSize.value.split('x');
+      applyStageSize(Number(curSize[0]), Number(curSize[1]));
+
+      // Render UI
+      var overall = 'pass';
+      lintList.innerHTML = '';
+      checks.forEach(function (ck) {
+        if (ck.status === 'fail') overall = 'fail';
+        else if (ck.status === 'warn' && overall === 'pass') overall = 'warn';
+        var div = document.createElement('div');
+        div.className = 'lint-item';
+        div.innerHTML = '<div><strong>' + ck.name + '</strong><div style="color:#9ca3af;margin-top:2px">' + ck.detail + '</div></div><span class="badge ' + ck.status + '">' + ck.status.toUpperCase() + '</span>';
+        lintList.appendChild(div);
+      });
+
+      // Persist to native lint cache
+      try {
+        if (window.chrome && window.chrome.webview) {
+          window.chrome.webview.postMessage({
+            type: 'lint-result',
+            animationId: spec.id,
+            result: { status: overall, ts: new Date().toISOString(), checks: checks }
+          });
+        } else if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.splash) {
+          window.webkit.messageHandlers.splash.postMessage({
+            type: 'lint-result',
+            animationId: spec.id,
+            result: { status: overall, ts: new Date().toISOString(), checks: checks }
+          });
+        }
+      } catch (_) {}
+    }
+
+    document.getElementById('btn-lint').addEventListener('click', runLint);
+
+    applyStageSize(1440, 900);
+    startPlayback();
+  })();
+  </script>
+</body>
+</html>

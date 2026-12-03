@@ -16,6 +16,7 @@
 [CmdletBinding()]
 param(
   [switch]$Status,
+  [switch]$Json,
   [switch]$Repair,
   [string]$AntigravityExe = '',
   [switch]$IncludeMachine,
@@ -27,11 +28,15 @@ $ErrorActionPreference = 'Stop'
 
 $rootDir = Split-Path -Parent $PSScriptRoot
 $versionFile = Join-Path $rootDir 'VERSION'
-$sourceVersion = if (Test-Path $versionFile) { (Get-Content -Raw -Encoding UTF8 $versionFile).Trim() } else { '2.0.0' }
+$sourceVersion = if (Test-Path $versionFile) { (Get-Content -Raw -Encoding UTF8 $versionFile).Trim() } else { '3.0.0' }
 
 $dataDir = Join-Path $env:LOCALAPPDATA 'AntigravitySplash'
 $runtimeDir = Join-Path $dataDir 'app'
 $deployedExe = Join-Path $runtimeDir 'AntigravitySplash.exe'
+$deployedMcpExe = Join-Path $runtimeDir 'AntigravitySplashMcp.exe'
+$deployedUiHtml = Join-Path $runtimeDir 'ui\manager.html'
+$pluginDestRoot = Join-Path $env:USERPROFILE '.gemini\config\plugins'
+$pluginDest = Join-Path $pluginDestRoot 'antigravity-splash'
 $backupDir = Join-Path $dataDir 'shortcut-backups'
 $manifestPath = Join-Path $backupDir 'manifest.json'
 $userConfigPath = Join-Path $dataDir 'splash-config.json'
@@ -366,42 +371,122 @@ function Resolve-OriginalArgsForTarget([hashtable]$t) {
 
 # ==================== -Status 模式 ====================
 if ($Status) {
-  Write-Host "=== Antigravity Splash 状态 ===" -ForegroundColor Cyan
   $deployedVer = '<未部署>'
   if (Test-Path $deployedExe) {
     $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($deployedExe)
     $deployedVer = if ($vi.ProductVersion) { $vi.ProductVersion } else { $vi.FileVersion }
   }
-  Write-Host ("源码版本  ：{0}" -f $sourceVersion)
-  Write-Host ("运行时版本：{0} ({1})" -f $deployedVer, $deployedExe)
-  Write-Host ("反重力路径：{0} ({1})" -f $resolvedAgExe, $(if (Test-Path $resolvedAgExe) { '存在' } else { '未找到' }))
-  Write-Host ("备份清单  ：{0} ({1})" -f $manifestPath, $(if (Test-Path $manifestPath) { '已有原始备份' } else { '尚无备份' }))
-  Write-Host ""
+  $mcpExeExists = Test-Path $deployedMcpExe
+  $uiHtmlExists = Test-Path $deployedUiHtml
+  $uiHtmlBytes = if ($uiHtmlExists) { (Get-Item $deployedUiHtml).Length } else { 0 }
 
+  $mcpConfigPath = Join-Path $pluginDest 'mcp_config.json'
+  $mcpConfigExists = Test-Path $mcpConfigPath
+  $mcpConfigCommand = ''
+  $mcpConfigMatches = $false
+  if ($mcpConfigExists) {
+    $mc = Read-JsonFileSafe $mcpConfigPath
+    if ($null -ne $mc -and ($mc.PSObject.Properties.Name -contains 'mcpServers') -and
+        ($mc.mcpServers.PSObject.Properties.Name -contains 'splash')) {
+      $mcpConfigCommand = [string]$mc.mcpServers.splash.command
+      $mcpConfigMatches = ($mcpConfigCommand -ieq $deployedMcpExe)
+    }
+  }
+
+  $shortcutItems = New-Object 'System.Collections.Generic.List[hashtable]'
   $anyMissingAumid = $false
   foreach ($t in $targets) {
     if (Test-Path $t.Path) {
       $props = Read-LnkProps $t.Path
       $isEnabled = ($props.TargetPath -ieq $deployedExe)
       $isLegacy = (-not $isEnabled) -and ($props.TargetPath -match 'AntigravitySplash\.exe$')
-      $tag = if ($isEnabled) { '[已启用 v2]' } elseif ($isLegacy) { '[旧版路径]' } else { '[原版直启]' }
+      $stCode = if ($isEnabled) { 'ok' } else { 'overwritten' }
       $expectedAumid = Resolve-ExpectedAumidForTarget $t
-      $aumidStatus = if ([string]::IsNullOrWhiteSpace($expectedAumid) -and [string]::IsNullOrWhiteSpace($props.Aumid)) {
+      $aumidOk = (-not [string]::IsNullOrWhiteSpace($props.Aumid) -and ($props.Aumid -eq $expectedAumid))
+      if ([string]::IsNullOrWhiteSpace($expectedAumid) -and [string]::IsNullOrWhiteSpace($props.Aumid)) {
         $anyMissingAumid = $true
-        '未获取（任务栏可能出现两个图标）'
-      } elseif ($props.Aumid -eq $expectedAumid -and -not [string]::IsNullOrWhiteSpace($props.Aumid)) {
-        "一致 ($($props.Aumid))"
-      } else {
-        "不一致 (当前='$($props.Aumid)', 预期='$expectedAumid')"
       }
-      Write-Host ("{0,-18} {1} {2}" -f $t.Name, $tag, $t.Path)
-      Write-Host ("  Target : {0}" -f $props.TargetPath)
-      if (-not [string]::IsNullOrWhiteSpace($props.Arguments)) {
-        Write-Host ("  Args   : {0}" -f $props.Arguments)
+      $shortcutItems.Add([ordered]@{
+        name          = $t.Name
+        scope         = $t.Scope
+        path          = $t.Path
+        status        = $stCode
+        isLegacy      = $isLegacy
+        target        = $props.TargetPath
+        arguments     = $props.Arguments
+        aumid         = $props.Aumid
+        expectedAumid = $expectedAumid
+        aumidOk       = $aumidOk
+      })
+    } else {
+      $shortcutItems.Add([ordered]@{
+        name          = $t.Name
+        scope         = $t.Scope
+        path          = $t.Path
+        status        = 'missing'
+        isLegacy      = $false
+        target        = ''
+        arguments     = ''
+        aumid         = ''
+        expectedAumid = ''
+        aumidOk       = $false
+      })
+    }
+  }
+
+  if ($Json) {
+    $payload = [ordered]@{
+      available        = $true
+      sourceVersion    = $sourceVersion
+      runtimeVersion   = $deployedVer
+      deployedExe      = $deployedExe
+      mcpExe           = $deployedMcpExe
+      mcpExeExists     = $mcpExeExists
+      mcpConfigPath    = $mcpConfigPath
+      mcpConfigExists  = $mcpConfigExists
+      mcpConfigCommand = $mcpConfigCommand
+      mcpConfigMatches = $mcpConfigMatches
+      uiHtmlPath       = $deployedUiHtml
+      uiHtmlExists     = $uiHtmlExists
+      uiHtmlBytes      = $uiHtmlBytes
+      antigravityExe   = $resolvedAgExe
+      antigravityFound = (Test-Path $resolvedAgExe)
+      hasBackup        = (Test-Path $manifestPath)
+      shortcuts        = $shortcutItems.ToArray()
+    }
+    [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+    Write-Output ($payload | ConvertTo-Json -Depth 6 -Compress)
+    exit 0
+  }
+
+  Write-Host "=== Antigravity Splash 状态 ===" -ForegroundColor Cyan
+  Write-Host ("源码版本  ：{0}" -f $sourceVersion)
+  Write-Host ("运行时版本：{0} ({1})" -f $deployedVer, $deployedExe)
+  Write-Host ("插件后台  ：{0} ({1})" -f $(if ($mcpExeExists) { '存在' } else { '缺失' }), $deployedMcpExe)
+  Write-Host ("MCP 配置  ：{0} ({1})" -f $(if ($mcpConfigMatches) { '路径一致' } elseif ($mcpConfigExists) { "路径不一致: $mcpConfigCommand" } else { '缺失' }), $mcpConfigPath)
+  Write-Host ("管理面板  ：{0} ({1:N1} KB)" -f $(if ($uiHtmlExists) { '存在' } else { '缺失' }), ($uiHtmlBytes / 1KB))
+  Write-Host ("反重力路径：{0} ({1})" -f $resolvedAgExe, $(if (Test-Path $resolvedAgExe) { '存在' } else { '未找到' }))
+  Write-Host ("备份清单  ：{0} ({1})" -f $manifestPath, $(if (Test-Path $manifestPath) { '已有原始备份' } else { '尚无备份' }))
+  Write-Host ""
+
+  foreach ($s in $shortcutItems) {
+    if ($s.status -eq 'missing') {
+      Write-Host ("{0,-18} [不存在] {1}" -f $s.name, $s.path)
+    } else {
+      $tag = if ($s.status -eq 'ok') { '[已启用 v3]' } elseif ($s.isLegacy) { '[旧版路径]' } else { '[原版直启]' }
+      $aumidStatus = if ([string]::IsNullOrWhiteSpace($s.expectedAumid) -and [string]::IsNullOrWhiteSpace($s.aumid)) {
+        '未获取（任务栏可能出现两个图标）'
+      } elseif ($s.aumidOk) {
+        "一致 ($($s.aumid))"
+      } else {
+        "不一致 (当前='$($s.aumid)', 预期='$($s.expectedAumid)')"
+      }
+      Write-Host ("{0,-18} {1} {2}" -f $s.name, $tag, $s.path)
+      Write-Host ("  Target : {0}" -f $s.target)
+      if (-not [string]::IsNullOrWhiteSpace($s.arguments)) {
+        Write-Host ("  Args   : {0}" -f $s.arguments)
       }
       Write-Host ("  AUMID  : {0}" -f $aumidStatus)
-    } else {
-      Write-Host ("{0,-18} [不存在] {1}" -f $t.Name, $t.Path)
     }
   }
 
@@ -425,24 +510,87 @@ if ($IncludeMachine -and $machineLnks.Count -gt 0 -and -not (Test-IsAdmin)) {
 }
 
 # ==================== 部署运行时到 %LOCALAPPDATA%\AntigravitySplash\app\ ====================
+$script:ReplacedRunningMcp = $false
+
+function Copy-ExeSafe([string]$src, [string]$dst) {
+  $oldPath = "$dst.old"
+  if (Test-Path $oldPath) {
+    Remove-Item -Path $oldPath -Force -ErrorAction SilentlyContinue
+  }
+  if (Test-Path $dst) {
+    try {
+      Copy-Item -Path $src -Destination $dst -Force -ErrorAction Stop
+      return $false
+    } catch {
+      # 正在运行中的 exe 在 Windows 上可改名后覆盖（SPEC §6.6）
+      $renamed = "$dst.old"
+      if (Test-Path $renamed) {
+        $renamed = "$dst.old.$(Get-Date -Format 'HHmmss')"
+      }
+      Move-Item -Path $dst -Destination $renamed -Force
+      Copy-Item -Path $src -Destination $dst -Force
+      return $true
+    }
+  } else {
+    Copy-Item -Path $src -Destination $dst -Force
+    return $false
+  }
+}
+
 function Deploy-Runtime {
   $srcExe = Join-Path $rootDir 'AntigravitySplash.exe'
-  if (-not (Test-Path $srcExe)) {
-    Write-Host "未找到编译产物，正在调用 windows\build.ps1 编译..." -ForegroundColor Yellow
-    & (Join-Path $PSScriptRoot 'build.ps1') -OutExe $srcExe
+  $srcMcpExe = Join-Path $rootDir 'AntigravitySplashMcp.exe'
+  if (-not (Test-Path $srcExe) -or -not (Test-Path $srcMcpExe)) {
+    Write-Host "未找到完整编译产物，正在调用 windows\build.ps1 编译..." -ForegroundColor Yellow
+    & (Join-Path $PSScriptRoot 'build.ps1') -OutExe $srcExe -OutMcpExe $srcMcpExe
   }
-  if (-not (Test-Path $srcExe)) {
-    throw "编译失败，找不到 $srcExe"
+  if (-not (Test-Path $srcExe)) { throw "编译失败，找不到 $srcExe" }
+  if (-not (Test-Path $srcMcpExe)) { throw "编译失败，找不到 $srcMcpExe" }
+
+  # 构建管理面板 HTML（若源码存在且尚未构建）
+  $buildUiScript = Join-Path $rootDir 'tools\build-ui.ps1'
+  $srcUiHtml = Join-Path $rootDir 'ui\dist\manager.html'
+  if ((Test-Path $buildUiScript) -and -not (Test-Path $srcUiHtml)) {
+    & $buildUiScript
   }
 
+  New-Item -ItemType Directory -Path $runtimeDir -Force | Out-Null
   New-Item -ItemType Directory -Path (Join-Path $runtimeDir 'assets') -Force | Out-Null
-  Copy-Item -Path $srcExe -Destination $deployedExe -Force
-  Copy-Item -Path (Join-Path $rootDir 'assets\splash.html') -Destination (Join-Path $runtimeDir 'assets\splash.html') -Force
-  if (Test-Path (Join-Path $rootDir 'splash-config.default.json')) {
-    Copy-Item -Path (Join-Path $rootDir 'splash-config.default.json') -Destination (Join-Path $runtimeDir 'splash-config.default.json') -Force
+  New-Item -ItemType Directory -Path (Join-Path $runtimeDir 'ui') -Force | Out-Null
+  New-Item -ItemType Directory -Path (Join-Path $runtimeDir 'tools') -Force | Out-Null
+  New-Item -ItemType Directory -Path (Join-Path $runtimeDir 'docs') -Force | Out-Null
+
+  Copy-ExeSafe $srcExe $deployedExe | Out-Null
+  $script:ReplacedRunningMcp = Copy-ExeSafe $srcMcpExe $deployedMcpExe
+
+  # 部署 assets/runtime 与 assets/animations
+  foreach ($sub in @('runtime', 'animations')) {
+    $srcSub = Join-Path $rootDir "assets\$sub"
+    $dstSub = Join-Path $runtimeDir "assets\$sub"
+    if (Test-Path $srcSub) {
+      if (Test-Path $dstSub) { Remove-Item -Path $dstSub -Recurse -Force }
+      Copy-Item -Path $srcSub -Destination $dstSub -Recurse -Force
+    }
   }
-  if (Test-Path $versionFile) {
-    Copy-Item -Path $versionFile -Destination (Join-Path $runtimeDir 'VERSION') -Force
+
+  foreach ($f in @('splash-config.default.json', 'config.schema.json', 'VERSION')) {
+    $sf = Join-Path $rootDir $f
+    if (Test-Path $sf) { Copy-Item -Path $sf -Destination (Join-Path $runtimeDir $f) -Force }
+  }
+
+  if (Test-Path $srcUiHtml) {
+    Copy-Item -Path $srcUiHtml -Destination $deployedUiHtml -Force
+  }
+
+  $guideSrc = Join-Path $rootDir 'docs\ANIMATION-GUIDE.md'
+  if (Test-Path $guideSrc) {
+    Copy-Item -Path $guideSrc -Destination (Join-Path $runtimeDir 'docs\ANIMATION-GUIDE.md') -Force
+  }
+
+  # 部署维护脚本供面板“修复快捷方式”和“卸载命令”使用（SPEC §6.6）
+  foreach ($scFile in @('install.ps1', 'uninstall.ps1')) {
+    $sf = Join-Path $rootDir "windows\$scFile"
+    if (Test-Path $sf) { Copy-Item -Path $sf -Destination (Join-Path $runtimeDir "tools\$scFile") -Force }
   }
 
   # 写入 install-info.json 供 Skill 动态定位源码目录与版本
@@ -460,17 +608,28 @@ function Deploy-Runtime {
 
   Write-Host ("已部署运行时 v{0} 到：{1}" -f $sourceVersion, $runtimeDir) -ForegroundColor Green
 
-  # 同步部署内置插件到 ~/.gemini/config/plugins/antigravity-splash/
+  # 同步部署内置插件到 ~/.gemini/config/plugins/antigravity-splash/ 并渲染 mcp_config.json
+  # 注意：不要删除 $pluginDest 目录本身，因为运行中的插件后台进程可能将其作为工作目录（G7）
   if (-not $SkipPlugin) {
     $pluginSrc = Join-Path $rootDir 'plugin'
     if (Test-Path $pluginSrc) {
-      $pluginDestRoot = Join-Path $env:USERPROFILE '.gemini\config\plugins'
-      $pluginDest = Join-Path $pluginDestRoot 'antigravity-splash'
-      New-Item -ItemType Directory -Path $pluginDestRoot -Force | Out-Null
-      if (Test-Path $pluginDest) { Remove-Item -Path $pluginDest -Recurse -Force }
-      Copy-Item -Path $pluginSrc -Destination $pluginDest -Recurse -Force
-      Write-Host ("已同步 Antigravity 插件到：{0}" -f $pluginDest) -ForegroundColor Green
+      New-Item -ItemType Directory -Path $pluginDest -Force | Out-Null
+      Copy-Item -Path (Join-Path $pluginSrc '*') -Destination $pluginDest -Recurse -Force
+
+      $tplPath = Join-Path $pluginDest 'mcp_config.template.json'
+      $mcpCfgOut = Join-Path $pluginDest 'mcp_config.json'
+      if (Test-Path $tplPath) {
+        $escapedCmd = $deployedMcpExe.Replace('\', '\\')
+        $rendered = (Get-Content -Raw -Encoding UTF8 $tplPath).Replace('{{MCP_COMMAND}}', $escapedCmd)
+        [System.IO.File]::WriteAllText($mcpCfgOut, $rendered, (New-Object System.Text.UTF8Encoding($false)))
+        Remove-Item -Path $tplPath -Force -ErrorAction SilentlyContinue
+      }
+      Write-Host ("已同步 Antigravity 插件与 MCP 配置到：{0}" -f $pluginDest) -ForegroundColor Green
     }
+  }
+
+  if ($script:ReplacedRunningMcp) {
+    Write-Host "提示：检测到旧版插件后台正在运行，已通过改名方式完成替换。请在 Antigravity 的 MCP Servers 设置中重启 antigravity-splash_splash 使新版本生效。" -ForegroundColor Yellow
   }
 }
 

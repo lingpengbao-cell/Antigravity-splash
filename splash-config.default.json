@@ -1,5 +1,5 @@
 {
-  "configVersion": 2,
+  "configVersion": 3,
   "enabled": true,
   "coldStartOnly": true,
   "app": {
@@ -30,21 +30,20 @@
     "lightBloomColor": "#FFFFFF",
     "darkBloomColor": "#1F1F1F"
   },
-  "timings": {
-    "helloDrawMs": 1200,
-    "helloHoldMs": 400,
-    "helloFadeMs": 360,
-    "trailsOverlapMs": 200,
-    "trailsInMs": 560,
-    "starTraceMs": 520,
-    "retractOverlapMs": 100,
-    "starColorRetractMs": 640,
-    "starHoldMinMs": 300,
-    "breathPeriodMs": 1600,
-    "exitMs": 800,
+  "animation": {
+    "selection": "fixed",
+    "active": "gemini-hello",
+    "pool": [],
+    "overrides": {}
+  },
+  "runtimeTimings": {
     "skipFadeMs": 220,
     "minimalInMs": 250,
-    "minimalOutMs": 300
+    "minimalOutMs": 300,
+    "breathPeriodMs": 1600
+  },
+  "stats": {
+    "maxRuns": 200
   },
   "debug": {
     "showPhaseOverlay": false

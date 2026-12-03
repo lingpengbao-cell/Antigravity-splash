@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "apiVersion": 1,
+  "id": "{{ID}}",
+  "name": { "zh-CN": "{{NAME_ZH}}", "en": "{{NAME_EN}}" },
+  "description": {
+    "zh-CN": "自定义开机动画模板。",
+    "en": "Custom splash animation template."
+  },
+  "version": "1.0.0",
+  "author": { "name": "Custom" },
+  "license": "MIT",
+  "entry": "animation.js",
+  "thumbnail": "thumb.svg",
+  "minRuntime": "3.0.0",
+  "modes": ["full", "compact", "minimal"],
+  "themes": ["light", "dark"],
+  "exit": { "fadeStartAt": 0.65 },
+  "preload": { "timeoutMs": 800 },
+  "ui": { "showSkipHint": true },
+  "timings": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "introMs":   { "type": "integer", "default": 400, "minimum": 0,   "maximum": 3000, "x-unit": "ms", "x-order": 1, "x-title": { "zh-CN": "开场时长", "en": "Intro" } },
+      "buildMs":   { "type": "integer", "default": 700, "minimum": 100, "maximum": 3000, "x-unit": "ms", "x-order": 2, "x-title": { "zh-CN": "构建时长", "en": "Build" } },
+      "holdMinMs": { "type": "integer", "default": 300, "minimum": 0,   "maximum": 3000, "x-unit": "ms", "x-order": 3, "x-title": { "zh-CN": "最短静止", "en": "Min hold" } },
+      "exitMs":    { "type": "integer", "default": 650, "minimum": 200, "maximum": 2000, "x-unit": "ms", "x-order": 4, "x-title": { "zh-CN": "退场时长", "en": "Exit" } }
+    }
+  },
+  "params": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "accent": {
+        "type": "string", "default": "#4285F4", "pattern": "^#[0-9A-Fa-f]{6}$",
+        "x-widget": "color", "x-order": 1,
+        "x-title": { "zh-CN": "主色调", "en": "Accent color" }
+      }
+    }
+  }
+}

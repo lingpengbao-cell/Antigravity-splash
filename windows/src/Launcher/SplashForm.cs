@@ -15,6 +15,11 @@ namespace AntigravitySplashLauncher
         public string ExitReason = "completed";
         public int AppReadyMs = -1;
         public int DurationMs = 0;
+        public double AvgFrameMs = 0;
+        public double MaxFrameMs = 0;
+        public string AnimationId = "gemini-hello";
+        public bool Fallback = false;
+        public string FallbackReason = "";
         public bool ShouldIncrementPlayCount = false;
         public AppWindowInfo DetectedAppWindow = null;
         public string DetectedAppAumid = "";
@@ -22,10 +27,13 @@ namespace AntigravitySplashLauncher
 
     internal sealed class SplashForm : Form
     {
-        private readonly string _htmlContent;
+        private readonly string _configJson;
+        private readonly string _inlineFallbackHtml;
         private readonly SplashConfig _config;
         private readonly string _targetExePath;
         private readonly bool _previewMode;
+        private readonly bool _devMode;
+        private readonly bool _forceInlineFallback;
         private readonly int? _simulateReadyMs;
         private readonly Stopwatch _runClock;
         private readonly JavaScriptSerializer _json = new JavaScriptSerializer();
@@ -78,18 +86,24 @@ namespace AntigravitySplashLauncher
         public SplashRunResult RunResult { get; private set; }
 
         public SplashForm(
-            string htmlContent,
+            string configJson,
+            string inlineFallbackHtml,
             SplashConfig config,
             InitialWindowPlacement placement,
             string targetExePath,
             bool previewMode,
+            bool devMode,
+            bool forceInlineFallback,
             int? simulateReadyMs,
             Stopwatch runClock)
         {
-            _htmlContent = htmlContent;
+            _configJson = configJson;
+            _inlineFallbackHtml = inlineFallbackHtml;
             _config = config;
             _targetExePath = targetExePath;
             _previewMode = previewMode;
+            _devMode = devMode;
+            _forceInlineFallback = forceInlineFallback;
             _simulateReadyMs = simulateReadyMs;
             _runClock = runClock ?? Stopwatch.StartNew();
             RunResult = new SplashRunResult();
@@ -97,14 +111,29 @@ namespace AntigravitySplashLauncher
             _isMaximized = placement.IsMaximized;
             _isFullScreen = placement.IsFullScreen;
 
-            FormBorderStyle = FormBorderStyle.None;
-            StartPosition = FormStartPosition.Manual;
-            Bounds = placement.Bounds;
-            BackColor = Color.Black;
-            TopMost = true;
-            ShowInTaskbar = false;
-            KeyPreview = true;
-            Opacity = 1.0;
+            if (_devMode)
+            {
+                Text = "Antigravity Splash Dev Harness (v" + Paths.AppVersion + ")";
+                FormBorderStyle = FormBorderStyle.Sizable;
+                StartPosition = FormStartPosition.CenterScreen;
+                Size = new Size(1280, 820);
+                MinimumSize = new Size(640, 480);
+                BackColor = Color.FromArgb(18, 18, 22);
+                TopMost = false;
+                ShowInTaskbar = true;
+                Opacity = 1.0;
+            }
+            else
+            {
+                FormBorderStyle = FormBorderStyle.None;
+                StartPosition = FormStartPosition.Manual;
+                Bounds = placement.Bounds;
+                BackColor = Color.Black;
+                TopMost = true;
+                ShowInTaskbar = false;
+                KeyPreview = true;
+                Opacity = 1.0;
+            }
 
             Log.Info(string.Format(
                 "SplashForm bounds=({0},{1},{2}x{3}) max={4} full={5} source={6}",
@@ -153,7 +182,10 @@ namespace AntigravitySplashLauncher
             get
             {
                 var cp = base.CreateParams;
-                cp.ExStyle |= NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_LAYERED;
+                if (!_devMode)
+                {
+                    cp.ExStyle |= NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_LAYERED;
+                }
                 return cp;
             }
         }
@@ -161,12 +193,17 @@ namespace AntigravitySplashLauncher
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            ApplyCornerPreference();
+            if (!_devMode) ApplyCornerPreference();
         }
 
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
+            if (_devMode)
+            {
+                InitializeWebView2();
+                return;
+            }
             _watchdogTimer.Start();
 
             if (_previewMode)
@@ -279,7 +316,7 @@ namespace AntigravitySplashLauncher
             {
                 EnableClickThrough();
                 if (!_previewMode) FocusDetectedOrSearchedApp();
-                StartNativeFade(_config.Timings.SkipFadeMs, "easeOutCubic");
+                StartNativeFade(_config.RuntimeTimings.SkipFadeMs, "easeOutCubic");
                 return;
             }
 
@@ -685,9 +722,36 @@ namespace AntigravitySplashLauncher
 
                 _msgHandler = new MessageHandler(this);
                 _webview.add_WebMessageReceived(_msgHandler, out _msgToken);
-                _webview.NavigateToString(_htmlContent);
-                controller.MoveFocus(0);
-                Log.Info("NavigateToString dispatched");
+
+                var wv3 = _forceInlineFallback ? null : (_webview as ICoreWebView2_3);
+                if (wv3 != null && Directory.Exists(Paths.AssetsDir))
+                {
+                    Directory.CreateDirectory(Paths.UserAnimationsDir);
+                    wv3.SetVirtualHostNameToFolderMapping(
+                        "assets.agsplash.example",
+                        Paths.AssetsDir,
+                        COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND.ALLOW);
+                    wv3.SetVirtualHostNameToFolderMapping(
+                        "user.agsplash.example",
+                        Paths.UserAnimationsDir,
+                        COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND.ALLOW);
+
+                    string injectScript = "window.__AG_SPLASH_CONFIG__ = " + _configJson + ";";
+                    _webview.AddScriptToExecuteOnDocumentCreated(injectScript, IntPtr.Zero);
+
+                    string entryUrl = _devMode
+                        ? "https://assets.agsplash.example/runtime/dev.html"
+                        : "https://assets.agsplash.example/runtime/host.html";
+                    _webview.Navigate(entryUrl);
+                    controller.MoveFocus(0);
+                    Log.Info("loader=virtual-host navigated to " + entryUrl);
+                }
+                else
+                {
+                    Log.Info("loader=inline-fallback (ICoreWebView2_3 unavailable or forced)");
+                    _webview.NavigateToString(_inlineFallbackHtml ?? "<!doctype html><html><body style='background:#000'></body></html>");
+                    controller.MoveFocus(0);
+                }
             }
             catch (Exception ex)
             {
@@ -761,12 +825,58 @@ namespace AntigravitySplashLauncher
                     StartNativeFade(durationMs, easing);
                     break;
                 }
+                case "animation":
+                {
+                    string animId = ReadStr(msg, "id", "gemini-hello");
+                    bool fb = false;
+                    object fbObj;
+                    if (msg.TryGetValue("fallback", out fbObj) && fbObj is bool) fb = (bool)fbObj;
+                    string fbReason = ReadStr(msg, "fallbackReason", "");
+                    RunResult.AnimationId = animId;
+                    RunResult.Fallback = fb;
+                    RunResult.FallbackReason = fbReason;
+                    Log.Info(string.Format("JS animation started: id={0} fallback={1} reason={2}", animId, fb, fbReason));
+                    break;
+                }
+                case "error":
+                {
+                    string stage = ReadStr(msg, "stage", "");
+                    string animId = ReadStr(msg, "animationId", "");
+                    string errMsg = ReadStr(msg, "message", "");
+                    Log.Error(string.Format("JS animation error [{0}] ({1}): {2}", stage, animId, errMsg));
+                    break;
+                }
+                case "log":
+                {
+                    string lvl = ReadStr(msg, "level", "info");
+                    string animId = ReadStr(msg, "animationId", "");
+                    string m = ReadStr(msg, "message", "");
+                    string full = "[" + animId + "] " + m;
+                    if (lvl == "error") Log.Error(full);
+                    else if (lvl == "warn") Log.Warn(full);
+                    else Log.Info(full);
+                    break;
+                }
+                case "lint-result":
+                {
+                    string animId = ReadStr(msg, "animationId", "");
+                    object resObj;
+                    if (!string.IsNullOrEmpty(animId) && msg.TryGetValue("result", out resObj) && resObj is Dictionary<string, object>)
+                    {
+                        AnimationCatalog.SaveLintResult(animId, (Dictionary<string, object>)resObj);
+                        Log.Info("Saved lint result for animation: " + animId);
+                    }
+                    break;
+                }
                 case "done":
                 {
                     string reason = ReadStr(msg, "reason", "completed");
                     string avgFrame = ReadStr(msg, "avgFrameMs", "");
                     string maxFrame = ReadStr(msg, "maxFrameMs", "");
                     string fps = ReadStr(msg, "fps", "");
+                    double avgVal, maxVal;
+                    if (double.TryParse(avgFrame, NumberStyles.Float, CultureInfo.InvariantCulture, out avgVal)) RunResult.AvgFrameMs = avgVal;
+                    if (double.TryParse(maxFrame, NumberStyles.Float, CultureInfo.InvariantCulture, out maxVal)) RunResult.MaxFrameMs = maxVal;
                     Log.Info(string.Format("JS done (reason={0}, fps={1}, avgFrameMs={2}, maxFrameMs={3})", reason, fps, avgFrame, maxFrame));
                     if (RunResult.ExitReason == "completed" || string.IsNullOrEmpty(RunResult.ExitReason))
                     {

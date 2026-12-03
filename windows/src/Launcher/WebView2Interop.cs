@@ -158,6 +158,13 @@ namespace AntigravitySplashLauncher
         void put_DefaultBackgroundColor(COREWEBVIEW2_COLOR backgroundColor);
     }
 
+    internal enum COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND
+    {
+        DENY = 0,
+        ALLOW = 1,
+        DENY_CORS = 2
+    }
+
     [ComImport]
     [Guid("76eceacb-0462-4d94-ac83-423a6793775e")]
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -195,6 +202,115 @@ namespace AntigravitySplashLauncher
         void PostWebMessageAsJson([MarshalAs(UnmanagedType.LPWStr)] string json);
         void PostWebMessageAsString([MarshalAs(UnmanagedType.LPWStr)] string msg);
         void add_WebMessageReceived(ICoreWebView2WebMessageReceivedEventHandler handler, out EventRegistrationToken token);
+        void remove_WebMessageReceived(EventRegistrationToken token);
+        void CallDevToolsProtocolMethod([MarshalAs(UnmanagedType.LPWStr)] string m, [MarshalAs(UnmanagedType.LPWStr)] string p, IntPtr h);
+        void get_BrowserProcessId(out uint value);
+        void get_CanGoBack([MarshalAs(UnmanagedType.Bool)] out bool v);
+        void get_CanGoForward([MarshalAs(UnmanagedType.Bool)] out bool v);
+        void GoBack();
+        void GoForward();
+        void GetDevToolsProtocolEventReceiver([MarshalAs(UnmanagedType.LPWStr)] string e, out IntPtr r);
+        void Stop();
+        void add_NewWindowRequested(IntPtr h, out EventRegistrationToken t);
+        void remove_NewWindowRequested(EventRegistrationToken t);
+        void add_DocumentTitleChanged(IntPtr h, out EventRegistrationToken t);
+        void remove_DocumentTitleChanged(EventRegistrationToken t);
+        void get_DocumentTitle([MarshalAs(UnmanagedType.LPWStr)] out string title);
+        void AddHostObjectToScript([MarshalAs(UnmanagedType.LPWStr)] string name, IntPtr obj);
+        void RemoveHostObjectFromScript([MarshalAs(UnmanagedType.LPWStr)] string name);
+        void OpenDevToolsWindow();
+        void add_ContainsFullScreenElementChanged(IntPtr h, out EventRegistrationToken t);
+        void remove_ContainsFullScreenElementChanged(EventRegistrationToken t);
+        void get_ContainsFullScreenElement([MarshalAs(UnmanagedType.Bool)] out bool v);
+        void add_WebResourceRequested(IntPtr h, out EventRegistrationToken t);
+        void remove_WebResourceRequested(EventRegistrationToken t);
+        void AddWebResourceRequestedFilter([MarshalAs(UnmanagedType.LPWStr)] string uri, int ctx);
+        void RemoveWebResourceRequestedFilter([MarshalAs(UnmanagedType.LPWStr)] string uri, int ctx);
+        void add_WindowCloseRequested(IntPtr h, out EventRegistrationToken t);
+        void remove_WindowCloseRequested(EventRegistrationToken t);
+    }
+
+    [ComImport]
+    [Guid("A0D6DF20-3B92-416D-AA0C-437A9C727857")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface ICoreWebView2_3
+    {
+        // ICoreWebView2 (58)
+        void get_Settings(out IntPtr settings);
+        void get_Source([MarshalAs(UnmanagedType.LPWStr)] out string uri);
+        void Navigate([MarshalAs(UnmanagedType.LPWStr)] string uri);
+        void NavigateToString([MarshalAs(UnmanagedType.LPWStr)] string htmlContent);
+        void add_NavigationStarting(IntPtr h, out EventRegistrationToken t);
+        void remove_NavigationStarting(EventRegistrationToken t);
+        void add_ContentLoading(IntPtr h, out EventRegistrationToken t);
+        void remove_ContentLoading(EventRegistrationToken t);
+        void add_SourceChanged(IntPtr h, out EventRegistrationToken t);
+        void remove_SourceChanged(EventRegistrationToken t);
+        void add_HistoryChanged(IntPtr h, out EventRegistrationToken t);
+        void remove_HistoryChanged(EventRegistrationToken t);
+        void add_NavigationCompleted(IntPtr h, out EventRegistrationToken t);
+        void remove_NavigationCompleted(EventRegistrationToken t);
+        void add_FrameNavigationStarting(IntPtr h, out EventRegistrationToken t);
+        void remove_FrameNavigationStarting(EventRegistrationToken t);
+        void add_FrameNavigationCompleted(IntPtr h, out EventRegistrationToken t);
+        void remove_FrameNavigationCompleted(EventRegistrationToken t);
+        void add_ScriptDialogOpening(IntPtr h, out EventRegistrationToken t);
+        void remove_ScriptDialogOpening(EventRegistrationToken t);
+        void add_PermissionRequested(IntPtr h, out EventRegistrationToken t);
+        void remove_PermissionRequested(EventRegistrationToken t);
+        void add_ProcessFailed(IntPtr h, out EventRegistrationToken t);
+        void remove_ProcessFailed(EventRegistrationToken t);
+        void AddScriptToExecuteOnDocumentCreated([MarshalAs(UnmanagedType.LPWStr)] string javaScript, IntPtr handler);
+        void RemoveScriptToExecuteOnDocumentCreated([MarshalAs(UnmanagedType.LPWStr)] string id);
+        void ExecuteScript([MarshalAs(UnmanagedType.LPWStr)] string javaScript, IntPtr handler);
+        void CapturePreview(int imageFormat, IntPtr imageStream, IntPtr handler);
+        void Reload();
+        void PostWebMessageAsJson([MarshalAs(UnmanagedType.LPWStr)] string json);
+        void PostWebMessageAsString([MarshalAs(UnmanagedType.LPWStr)] string msg);
+        void add_WebMessageReceived(ICoreWebView2WebMessageReceivedEventHandler handler, out EventRegistrationToken token);
+        void remove_WebMessageReceived(EventRegistrationToken token);
+        void CallDevToolsProtocolMethod([MarshalAs(UnmanagedType.LPWStr)] string m, [MarshalAs(UnmanagedType.LPWStr)] string p, IntPtr h);
+        void get_BrowserProcessId(out uint value);
+        void get_CanGoBack([MarshalAs(UnmanagedType.Bool)] out bool v);
+        void get_CanGoForward([MarshalAs(UnmanagedType.Bool)] out bool v);
+        void GoBack();
+        void GoForward();
+        void GetDevToolsProtocolEventReceiver([MarshalAs(UnmanagedType.LPWStr)] string e, out IntPtr r);
+        void Stop();
+        void add_NewWindowRequested(IntPtr h, out EventRegistrationToken t);
+        void remove_NewWindowRequested(EventRegistrationToken t);
+        void add_DocumentTitleChanged(IntPtr h, out EventRegistrationToken t);
+        void remove_DocumentTitleChanged(EventRegistrationToken t);
+        void get_DocumentTitle([MarshalAs(UnmanagedType.LPWStr)] out string title);
+        void AddHostObjectToScript([MarshalAs(UnmanagedType.LPWStr)] string name, IntPtr obj);
+        void RemoveHostObjectFromScript([MarshalAs(UnmanagedType.LPWStr)] string name);
+        void OpenDevToolsWindow();
+        void add_ContainsFullScreenElementChanged(IntPtr h, out EventRegistrationToken t);
+        void remove_ContainsFullScreenElementChanged(EventRegistrationToken t);
+        void get_ContainsFullScreenElement([MarshalAs(UnmanagedType.Bool)] out bool v);
+        void add_WebResourceRequested(IntPtr h, out EventRegistrationToken t);
+        void remove_WebResourceRequested(EventRegistrationToken t);
+        void AddWebResourceRequestedFilter([MarshalAs(UnmanagedType.LPWStr)] string uri, int ctx);
+        void RemoveWebResourceRequestedFilter([MarshalAs(UnmanagedType.LPWStr)] string uri, int ctx);
+        void add_WindowCloseRequested(IntPtr h, out EventRegistrationToken t);
+        void remove_WindowCloseRequested(EventRegistrationToken t);
+        // ICoreWebView2_2 (7)
+        void add_WebResourceResponseReceived(IntPtr h, out EventRegistrationToken t);
+        void remove_WebResourceResponseReceived(EventRegistrationToken t);
+        void NavigateWithWebResourceRequest(IntPtr request);
+        void add_DOMContentLoaded(IntPtr h, out EventRegistrationToken t);
+        void remove_DOMContentLoaded(EventRegistrationToken t);
+        void get_CookieManager(out IntPtr cm);
+        void get_Environment(out IntPtr env);
+        // ICoreWebView2_3 (5)
+        void TrySuspend(IntPtr handler);
+        void Resume();
+        void get_IsSuspended([MarshalAs(UnmanagedType.Bool)] out bool isSuspended);
+        void SetVirtualHostNameToFolderMapping(
+            [MarshalAs(UnmanagedType.LPWStr)] string hostName,
+            [MarshalAs(UnmanagedType.LPWStr)] string folderPath,
+            COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND accessKind);
+        void ClearVirtualHostNameToFolderMapping([MarshalAs(UnmanagedType.LPWStr)] string hostName);
     }
 
     [ComImport]

@@ -2,23 +2,28 @@
 
 All notable changes to `antigravity-splash` are documented in this file.
 
-## [2.0.0] - 2026-12-03
+## [3.0.0] - 2026-12-03
 
 ### Added
-- **Readiness-gated exit**: Polls Antigravity main window every 100ms with a 250ms settle check; enters smooth breathing `Waiting` state until ready, with graceful `maxWaitForAppMs` (8000ms) and `watchdogMs` (15000ms) fallbacks.
-- **Follow-window mode (`matchApp`, default)**: Matches Antigravity's predicted window placement via 3-tier resolution (`state.json` cache → Antigravity `window_state.json` / `storage.json` with per-monitor DPI scaling → 80% centered fallback), >=50% monitor overlap check, Win11/macOS rounded corners, and <=200ms ease-out alignment correction.
-- **Light / Dark theme adaptation**: Auto-detects Antigravity 2.0 `app_storage.json` (`hubSurfaceBackgroundColor`), VS Code `settings.json`, and OS theme; dark theme exits via `#1F1F1F` bloom with reduced white veil and richer colored star glow.
-- **Play modes & accessibility**: Added `full` (~4.6s), `compact` (~2.8s), `minimal` (~0.55s), and `auto` (default: 3 full plays then compact), plus OS reduced-motion detection (`SPI_GETCLIENTAREAANIMATION` / `accessibilityDisplayShouldReduceMotion` / `prefers-reduced-motion`).
-- **JSON protocol v2 & native fade**: Replaced per-frame `opacity:x` IPC with structured JSON messages, pre-ready outgoing message queue, and native 60Hz / `NSAnimationContext` window fade.
-- **Downsampled glow render pipeline**: Single white-stroke pass into `coreBuf` with `lighten` merge + 0.5x `glowBuf` blur passes (<=3 `ctx.filter` calls/frame), `dt` cap raised to 100ms, SVG gradient stop updates halted after Hello fades out, and `--debug` HUD overlay.
-- **Windows installer v2 (`windows/install.ps1` & `windows/uninstall.ps1`)**: Deploys runtime to `%LOCALAPPDATA%\AntigravitySplash\app\`, reads/writes `System.AppUserModel.ID` for taskbar icon merging, preserves original shortcut arguments, detects machine-wide Start Menu shortcuts, adds `-Status` and `-Repair`, and restores original `.lnk` files byte-for-byte.
-- **Unified v2 config & telemetry**: Centralized user config (`splash-config.json`), state (`state.json`), `last-run.log`, and 50-run `runs.jsonl` in user data directories; automatic v1→v2 migration with `.v1.bak` backup.
-- **Engineering & packaging**: Split Windows C# sources (`windows/src/*.cs`) and macOS Swift sources (`macos/src/*.swift`), single `VERSION` source of truth, `tools/package.ps1` and `tools/package.sh`, and path-independent v2 plugin Skill.
+- **Built-in MCP App Management Panel (`AntigravitySplashMcp` + `manager.html`)**:
+  - Native C# (`.NET Framework`, zero Node/Python dependency) and Swift stdio MCP servers exposing 13 tools (`open_splash_manager`, `splash_get_overview`, `splash_get_stats`, `splash_get_config`, `splash_update_config`, `splash_reset_config`, `splash_list_animations`, `splash_set_animation`, `splash_set_animation_overrides`, `splash_preview`, `splash_repair_shortcuts`, `splash_open_folder`, `splash_export_diagnostics`) and the self-contained `ui://antigravity-splash/manager.html` MCP App resource.
+  - Both side-pane (`aux_pane`) and left-sidebar full-page (`global`) entrypoints titled **开机动画** with light/dark theme adaptation, bilingual UI, responsive 320px–full-page layout, schema-driven Settings form, SVG latency trend chart, deterministic optimization recommendations, and capability-gated "Ask Agent" integration.
+- **Multi-Animation Pack Architecture (`apiVersion = 1`)**:
+  - Split shared runtime (`assets/runtime/host.html`, `runtime.js`, `lib.js`, `runtime.css`) from animation packs (`assets/animations/<id>/`).
+  - Ported `gemini-hello` with full v2 visual fidelity and added `pulse-dots` as the second built-in animation plus `_template` and `tools/new-animation.{ps1,sh}` scaffold scripts.
+  - Added `fixed` (default), `random`, `sequence`, and `daily` animation selection modes, per-animation `playCountByAnimation` tracking, automatic production fallback to `gemini-hello` (`compact`), and `--dev` harness (`dev.html`) with timeline scrubbing, 4 size presets, performance HUD, and automated 5-point lint checks.
+- **Virtual Host / Custom Scheme Loading & Strict CSP**:
+  - Windows uses `ICoreWebView2_3.SetVirtualHostNameToFolderMapping` (`assets.agsplash.example` / `user.agsplash.example`) with `AddScriptToExecuteOnDocumentCreated` and automatic `loader=inline-fallback` for older WebView2 runtimes.
+  - macOS uses `WKURLSchemeHandler` (`agsplash://assets` / `agsplash://user`) with canonicalized path-traversal protection.
+- **Config v3 & Schema Validation (`config.schema.json`)**:
+  - Added unified JSON Schema subset validator in C# and Swift, automatic v1/v2 → v3 migration (`.v2.bak`, custom `gemini-hello` timings preserved in `animation.overrides`), cross-process config write locking (`Local\AntigravitySplashConfigWrite` / `flock`), and `runs.jsonl` v3 with `animationId`, `fallback`, `avgFrameMs`, `maxFrameMs`, and configurable `stats.maxRuns` (20–1000).
+- **Installer & Packaging v3**:
+  - `windows/install.ps1` adds `-Status -Json`, safe rename-replace (`*.old`) for running executables, `tools/` deployment, and automatic `mcp_config.json` rendering.
 
-### Fixed
-- **Windows (W1–W7)**: Strict main-window focus filtering, pre-ready skip handling, `CommandLineToArgvW`-compliant argument quoting with trailing backslashes, graceful watchdog fade, multi-monitor fullscreen targeting, `JavaScriptSerializer` config parsing with `</` escaping, and full-path running detection via `QueryFullProcessImageName`.
-- **macOS (M1–M6)**: Moved mutable config to Application Support (preserving `.app` code signing), unified v2 config schema, bundle-ID cold-start detection, mode-specific window levels (`.floating` / `.screenSaver`), native `NSAnimationContext` fade, and PID-based focus activation.
+## [2.0.0] - 2026-12-03
+
+- Readiness-gated exit, `matchApp` window mode, light/dark theme adaptation, play modes (`auto`/`full`/`compact`/`minimal`), JSON protocol v2, downsampled glow pipeline, AUMID taskbar integration, and v2 config/telemetry.
 
 ## [1.0.0] - 2026-12-02
 
-- Initial lossless native cold-start splash launcher for Windows (C# + WebView2 COM) and macOS (Swift + AppKit + WKWebView) with shared `assets/splash.html` and Antigravity plugin.
+- Initial lossless native cold-start splash launcher for Windows (C# + WebView2 COM) and macOS (Swift + AppKit + WKWebView).

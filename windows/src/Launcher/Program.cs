@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Threading;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 namespace AntigravitySplashLauncher
@@ -12,12 +13,15 @@ namespace AntigravitySplashLauncher
     internal sealed class CliOptions
     {
         public bool PreviewMode;
+        public bool DevMode;
         public bool ForceSplash;
+        public bool ForceInlineFallback;
         public bool DebugOverlay;
         public double? RateOverride;
         public string ModeOverride;
         public string ThemeOverride;
         public string WindowModeOverride;
+        public string AnimationOverride;
         public int? SimulateReadyMs;
         public readonly List<string> ForwardArgs = new List<string>();
     }
@@ -38,17 +42,16 @@ namespace AntigravitySplashLauncher
             ApplyCliOverrides(config, cli);
 
             string targetExe = Paths.ResolveAntigravityExe(config.App.WindowsExePath);
-            string htmlPath = Paths.HtmlPath;
-
-            bool alreadyRunning = !cli.PreviewMode && AppWindowLocator.IsAntigravityRunning(targetExe);
-            bool shouldPlaySplash = cli.PreviewMode || cli.ForceSplash ||
+            bool isNonLaunch = cli.PreviewMode || cli.DevMode;
+            bool alreadyRunning = !isNonLaunch && AppWindowLocator.IsAntigravityRunning(targetExe);
+            bool shouldPlaySplash = isNonLaunch || cli.ForceSplash ||
                                     (config.Enabled && (!config.ColdStartOnly || !alreadyRunning));
 
             Log.Info(string.Format(
-                "Startup: preview={0} force={1} enabled={2} coldStartOnly={3} alreadyRunning={4} shouldPlay={5} exe='{6}'",
-                cli.PreviewMode, cli.ForceSplash, config.Enabled, config.ColdStartOnly, alreadyRunning, shouldPlaySplash, targetExe));
+                "Startup: preview={0} dev={1} force={2} enabled={3} coldStartOnly={4} alreadyRunning={5} shouldPlay={6} exe='{7}'",
+                cli.PreviewMode, cli.DevMode, cli.ForceSplash, config.Enabled, config.ColdStartOnly, alreadyRunning, shouldPlaySplash, targetExe));
 
-            if (!cli.PreviewMode)
+            if (!isNonLaunch)
             {
                 LaunchAntigravity(targetExe, cli.ForwardArgs);
             }
@@ -58,59 +61,157 @@ namespace AntigravitySplashLauncher
                 return 0;
             }
 
-            if (!File.Exists(htmlPath))
-            {
-                Log.Error("Splash HTML missing at: " + htmlPath);
-                return 0;
-            }
-
             // Prevent duplicate splash playback on rapid double-click (A5)
             bool mutexCreated;
             using (var mutex = new Mutex(true, "Local\\AntigravitySplashLauncherMutex", out mutexCreated))
             {
-                if (!mutexCreated && !cli.PreviewMode)
+                if (!mutexCreated && !cli.DevMode)
                 {
                     Log.Info("Another splash instance is already active; exiting quietly.");
                     return 0;
                 }
 
+                // Scan and select animation
+                var catalog = AnimationCatalog.ScanAll();
+                bool cursorMutated;
+                AnimationInfo selected = AnimationCatalog.SelectAnimation(
+                    catalog, config, state, cli.AnimationOverride, isNonLaunch, out cursorMutated);
+                AnimationInfo fallbackAnim = catalog.Find(a => a.Valid && a.Id == "gemini-hello") ?? selected;
+
+                if (selected == null)
+                {
+                    Log.Error("No valid animations found in " + Paths.BuiltInAnimationsDir);
+                    return 0;
+                }
+
+                if (cursorMutated)
+                {
+                    StateStore.Save(state);
+                }
+
                 bool reducedMotion = ThemeProbe.DetectReducedMotion();
                 string resolvedTheme = ThemeProbe.ResolveExitTheme(config.Theme.ExitTheme);
-                string resolvedPlayMode = ResolvePlayMode(config, state, reducedMotion, cli.ModeOverride);
+                string resolvedPlayMode = ResolvePlayMode(config, state, selected.Id, reducedMotion, cli.ModeOverride);
                 InitialWindowPlacement placement = AppWindowLocator.ResolveInitialPlacement(config, state);
 
                 Log.Info(string.Format(
-                    "Resolved runtime: mode={0} theme={1} windowMode={2} reducedMotion={3} rate={4:0.##} playCount={5}",
-                    resolvedPlayMode, resolvedTheme, config.Window.Mode, reducedMotion, config.Playback.PlaybackRate, state.PlayCount));
+                    "Resolved runtime: anim={0} mode={1} theme={2} windowMode={3} reducedMotion={4} rate={5:0.##} animPlayCount={6}",
+                    selected.Id, resolvedPlayMode, resolvedTheme, config.Window.Mode, reducedMotion, config.Playback.PlaybackRate, state.GetAnimationPlayCount(selected.Id)));
+
+                var specWarnings = new List<string>();
+                var resolvedSpec = selected.BuildResolvedSpec(config, specWarnings);
+                var fallbackSpec = fallbackAnim != null ? fallbackAnim.BuildResolvedSpec(config, null) : resolvedSpec;
+                foreach (var w in specWarnings) Log.Warn("Animation override warning (" + selected.Id + "): " + w);
 
                 bool modeExplicit = !string.IsNullOrEmpty(cli.ModeOverride);
-                string html;
-                try
-                {
-                    html = BuildInjectedHtml(htmlPath, config, reducedMotion, resolvedTheme, resolvedPlayMode, modeExplicit, cli.PreviewMode);
-                }
-                catch (Exception ex)
-                {
-                    Log.Error("Failed to prepare splash HTML: " + ex.Message);
-                    return 0;
-                }
+                string configJson = BuildConfigJson(
+                    config, reducedMotion, resolvedTheme, resolvedPlayMode, modeExplicit, cli.PreviewMode, cli.DevMode,
+                    resolvedSpec, fallbackSpec, catalog);
+                string inlineFallbackHtml = BuildInlineFallbackHtml(configJson, fallbackSpec);
 
                 SplashRunResult result = null;
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                using (var form = new SplashForm(html, config, placement, targetExe, cli.PreviewMode, cli.SimulateReadyMs, runClock))
+                using (var form = new SplashForm(
+                    configJson, inlineFallbackHtml, config, placement, targetExe,
+                    cli.PreviewMode, cli.DevMode, cli.ForceInlineFallback, cli.SimulateReadyMs, runClock))
                 {
                     Application.Run(form);
                     result = form.RunResult;
                 }
 
-                if (result != null)
+                if (result != null && !cli.DevMode)
                 {
+                    if (string.IsNullOrEmpty(result.AnimationId)) result.AnimationId = selected.Id;
                     PersistRunOutcome(cli, config, state, resolvedPlayMode, resolvedTheme, result);
                 }
             }
 
             return 0;
+        }
+
+        private static string BuildConfigJson(
+            SplashConfig config,
+            bool reducedMotion,
+            string resolvedTheme,
+            string resolvedPlayMode,
+            bool modeExplicit,
+            bool previewMode,
+            bool devMode,
+            Dictionary<string, object> resolvedSpec,
+            Dictionary<string, object> fallbackSpec,
+            List<AnimationInfo> catalog)
+        {
+            if (!devMode)
+            {
+                return config.SerializeForJsInjection(
+                    Paths.AppVersion, reducedMotion, resolvedTheme, resolvedPlayMode, modeExplicit, previewMode, false,
+                    resolvedSpec, fallbackSpec);
+            }
+
+            var ser = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
+            var baseJson = config.SerializeForJsInjection(
+                Paths.AppVersion, reducedMotion, resolvedTheme, resolvedPlayMode, modeExplicit, previewMode, true,
+                resolvedSpec, fallbackSpec);
+            var root = ser.Deserialize<Dictionary<string, object>>(baseJson);
+
+            var devCatalog = new List<object>();
+            foreach (var a in catalog)
+            {
+                if (!a.Valid) continue;
+                devCatalog.Add(a.BuildResolvedSpec(config, null));
+            }
+            root["devCatalog"] = devCatalog.ToArray();
+            string json = ser.Serialize(root);
+            return json.Replace("</", "<\\/").Replace("\u2028", "\\u2028").Replace("\u2029", "\\u2029");
+        }
+
+        private static string BuildInlineFallbackHtml(string configJson, Dictionary<string, object> fallbackSpec)
+        {
+            try
+            {
+                string cssPath = Path.Combine(Paths.RuntimeAssetsDir, "runtime.css");
+                string libPath = Path.Combine(Paths.RuntimeAssetsDir, "lib.js");
+                string rtPath = Path.Combine(Paths.RuntimeAssetsDir, "runtime.js");
+                string animPath = Path.Combine(Paths.BuiltInAnimationsDir, "gemini-hello", "animation.js");
+
+                if (File.Exists(cssPath) && File.Exists(libPath) && File.Exists(rtPath) && File.Exists(animPath))
+                {
+                    // In inline fallback mode, force resolvedAnimation to gemini-hello with empty baseUrl so runtime uses already-inlined registration
+                    var ser = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
+                    var cfgObj = ser.Deserialize<Dictionary<string, object>>(configJson);
+                    var inlineSpec = fallbackSpec != null
+                        ? (Dictionary<string, object>)SchemaValidator.DeepClone(fallbackSpec)
+                        : new Dictionary<string, object> { { "id", "gemini-hello" }, { "manifest", new Dictionary<string, object>() }, { "params", new Dictionary<string, object>() }, { "timings", new Dictionary<string, object>() } };
+                    inlineSpec["baseUrl"] = "";
+                    cfgObj["resolvedAnimation"] = inlineSpec;
+                    cfgObj["fallbackAnimation"] = inlineSpec;
+                    string inlineCfg = ser.Serialize(cfgObj).Replace("</", "<\\/");
+
+                    string css = File.ReadAllText(cssPath, Encoding.UTF8);
+                    string libJs = File.ReadAllText(libPath, Encoding.UTF8).Replace("</script", "<\\/script");
+                    string rtJs = File.ReadAllText(rtPath, Encoding.UTF8).Replace("</script", "<\\/script");
+                    string animJs = File.ReadAllText(animPath, Encoding.UTF8).Replace("</script", "<\\/script");
+
+                    var sb = new StringBuilder(65536);
+                    sb.AppendLine("<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"UTF-8\" /><title>Antigravity Splash</title>");
+                    sb.AppendLine("<style>").AppendLine(css).AppendLine("</style>");
+                    sb.AppendLine("<script>window.__AG_SPLASH_CONFIG__ = " + inlineCfg + ";</script>");
+                    sb.AppendLine("</head><body>");
+                    sb.AppendLine("<div id=\"ag-splash-overlay\"><div id=\"ag-anim-root\"></div><canvas id=\"ag-splash-canvas\"></canvas><div class=\"ag-skip-hint\">点击、Esc 或空格跳过</div></div>");
+                    sb.AppendLine("<div id=\"ag-debug-overlay\"></div>");
+                    sb.AppendLine("<script>").AppendLine(libJs).AppendLine("</script>");
+                    sb.AppendLine("<script>").AppendLine(rtJs).AppendLine("</script>");
+                    sb.AppendLine("<script>").AppendLine(animJs).AppendLine("</script>");
+                    sb.AppendLine("</body></html>");
+                    return sb.ToString();
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("BuildInlineFallbackHtml failed: " + ex.Message);
+            }
+            return "<!doctype html><html><body style='background:#000'></body></html>";
         }
 
         private static CliOptions ParseArgs(string[] args)
@@ -125,13 +226,25 @@ namespace AntigravitySplashLauncher
                 {
                     opts.PreviewMode = true;
                 }
+                else if (a.Equals("--dev", StringComparison.OrdinalIgnoreCase))
+                {
+                    opts.DevMode = true;
+                }
                 else if (a.Equals("--force-splash", StringComparison.OrdinalIgnoreCase))
                 {
                     opts.ForceSplash = true;
                 }
+                else if (a.Equals("--force-inline-fallback", StringComparison.OrdinalIgnoreCase))
+                {
+                    opts.ForceInlineFallback = true;
+                }
                 else if (a.Equals("--debug", StringComparison.OrdinalIgnoreCase))
                 {
                     opts.DebugOverlay = true;
+                }
+                else if (a.Equals("--animation", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                {
+                    opts.AnimationOverride = (args[++i] ?? "").Trim();
                 }
                 else if (a.Equals("--rate", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
                 {
@@ -187,7 +300,7 @@ namespace AntigravitySplashLauncher
             if (cli.DebugOverlay) config.Debug.ShowPhaseOverlay = true;
         }
 
-        private static string ResolvePlayMode(SplashConfig config, StateData state, bool reducedMotion, string cliModeOverride)
+        private static string ResolvePlayMode(SplashConfig config, StateData state, string animId, bool reducedMotion, string cliModeOverride)
         {
             if (!string.IsNullOrEmpty(cliModeOverride))
             {
@@ -204,8 +317,8 @@ namespace AntigravitySplashLauncher
                 return configured;
             }
 
-            // auto: playCount < fullPlaysBeforeCompact -> full, else compact
-            return state.PlayCount < config.Playback.FullPlaysBeforeCompact ? "full" : "compact";
+            // SPEC §3.4: playMode: "auto" counts per animation via playCountByAnimation[id]
+            return state.GetAnimationPlayCount(animId) < config.Playback.FullPlaysBeforeCompact ? "full" : "compact";
         }
 
         private static void PersistRunOutcome(
@@ -219,10 +332,12 @@ namespace AntigravitySplashLauncher
             try
             {
                 bool stateDirty = false;
+                string actualAnimId = string.IsNullOrEmpty(result.AnimationId) ? "gemini-hello" : result.AnimationId;
 
                 if (!cli.PreviewMode && result.ShouldIncrementPlayCount)
                 {
-                    state.PlayCount++;
+                    state.IncrementAnimationPlayCount(actualAnimId);
+                    state.LastAnimationId = actualAnimId;
                     stateDirty = true;
                 }
 
@@ -259,16 +374,26 @@ namespace AntigravitySplashLauncher
                     StateStore.Save(state);
                 }
 
-                StateStore.AppendRunRecord(new RunRecord
+                // SPEC §4.4: preview and dev runs are NOT written to runs.jsonl
+                if (!cli.PreviewMode && !cli.DevMode)
                 {
-                    Ts = DateTime.UtcNow.ToString("o"),
-                    Mode = resolvedPlayMode,
-                    Theme = resolvedTheme,
-                    WindowMode = config.Window.Mode,
-                    AppReadyMs = result.AppReadyMs,
-                    ExitReason = result.ExitReason,
-                    DurationMs = result.DurationMs
-                });
+                    StateStore.AppendRunRecord(new RunRecord
+                    {
+                        Ts = DateTime.UtcNow.ToString("o"),
+                        Version = Paths.AppVersion,
+                        AnimationId = actualAnimId,
+                        Fallback = result.Fallback,
+                        FallbackReason = result.FallbackReason ?? "",
+                        Mode = resolvedPlayMode,
+                        Theme = resolvedTheme,
+                        WindowMode = config.Window.Mode,
+                        AppReadyMs = result.AppReadyMs,
+                        ExitReason = result.ExitReason,
+                        DurationMs = result.DurationMs,
+                        AvgFrameMs = result.AvgFrameMs,
+                        MaxFrameMs = result.MaxFrameMs
+                    }, config.Stats.MaxRuns);
+                }
             }
             catch (Exception ex)
             {
@@ -322,29 +447,6 @@ namespace AntigravitySplashLauncher
             }
         }
 
-        private static string BuildInjectedHtml(
-            string htmlPath,
-            SplashConfig config,
-            bool reducedMotion,
-            string resolvedTheme,
-            string resolvedPlayMode,
-            bool modeExplicit,
-            bool previewMode)
-        {
-            string html = File.ReadAllText(htmlPath, Encoding.UTF8);
-            string cfgJson = config.SerializeForJsInjection(
-                Paths.AppVersion, reducedMotion, resolvedTheme, resolvedPlayMode, modeExplicit, previewMode);
-
-            string inject = "<script>window.__AG_SPLASH_CONFIG__ = " + cfgJson + ";</script>";
-            int idx = html.IndexOf("<head>", StringComparison.OrdinalIgnoreCase);
-            if (idx >= 0)
-            {
-                return html.Insert(idx + 6, "\n  " + inject);
-            }
-            return inject + html;
-        }
-
-        // W3: Exact CommandLineToArgvW quoting (doubles backslashes before quotes and before closing quote)
         public static string QuoteArgs(List<string> args)
         {
             if (args == null || args.Count == 0) return "";

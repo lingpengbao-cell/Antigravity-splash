@@ -1,0 +1,454 @@
+{
+  "type": "object",
+  "title": "Antigravity Splash Config v3",
+  "description": "Configuration schema for Antigravity Splash v3.",
+  "additionalProperties": false,
+  "properties": {
+    "configVersion": {
+      "type": "integer",
+      "default": 3,
+      "minimum": 3,
+      "maximum": 3,
+      "x-hidden": true,
+      "x-title": { "zh-CN": "配置版本", "en": "Config version" },
+      "x-description": { "zh-CN": "配置文件结构版本号", "en": "Configuration schema version number" }
+    },
+    "enabled": {
+      "type": "boolean",
+      "default": true,
+      "x-group": "basic",
+      "x-order": 1,
+      "x-widget": "toggle",
+      "x-title": { "zh-CN": "启用开机动画", "en": "Enable splash screen" },
+      "x-description": { "zh-CN": "关闭后直接启动 Antigravity，不播放开机动画", "en": "When disabled, Antigravity launches directly without playing the splash animation" }
+    },
+    "coldStartOnly": {
+      "type": "boolean",
+      "default": true,
+      "x-group": "basic",
+      "x-order": 2,
+      "x-widget": "toggle",
+      "x-title": { "zh-CN": "仅冷启动播放", "en": "Cold start only" },
+      "x-description": { "zh-CN": "仅在 Antigravity 未运行时播放动画，热启动直接唤起窗口", "en": "Play animation only when Antigravity is not already running" }
+    },
+    "app": {
+      "type": "object",
+      "additionalProperties": false,
+      "x-group": "advanced",
+      "x-order": 1,
+      "x-advanced": true,
+      "x-title": { "zh-CN": "应用路径", "en": "Application paths" },
+      "x-description": { "zh-CN": "留空时自动探测本机 Antigravity 安装位置", "en": "Leave empty to auto-detect Antigravity installation paths" },
+      "properties": {
+        "windowsExePath": {
+          "type": "string",
+          "default": "",
+          "maxLength": 512,
+          "x-group": "advanced",
+          "x-order": 1,
+          "x-widget": "text",
+          "x-advanced": true,
+          "x-title": { "zh-CN": "Windows 可执行文件路径", "en": "Windows executable path" },
+          "x-description": { "zh-CN": "自定义 Antigravity.exe 路径，留空自动探测", "en": "Custom path to Antigravity.exe; leave empty for auto-detection" }
+        },
+        "macAppPath": {
+          "type": "string",
+          "default": "",
+          "maxLength": 512,
+          "x-group": "advanced",
+          "x-order": 2,
+          "x-widget": "text",
+          "x-advanced": true,
+          "x-title": { "zh-CN": "macOS 应用路径", "en": "macOS .app path" },
+          "x-description": { "zh-CN": "自定义 Antigravity.app 路径，留空自动探测", "en": "Custom path to Antigravity.app; leave empty for auto-detection" }
+        },
+        "macBundleId": {
+          "type": "string",
+          "default": "",
+          "maxLength": 256,
+          "x-group": "advanced",
+          "x-order": 3,
+          "x-widget": "text",
+          "x-advanced": true,
+          "x-title": { "zh-CN": "macOS Bundle ID", "en": "macOS Bundle ID" },
+          "x-description": { "zh-CN": "用于定位 macOS 窗口，留空自动读取 Info.plist", "en": "Used to locate the macOS window; leave empty to read Info.plist automatically" }
+        }
+      }
+    },
+    "window": {
+      "type": "object",
+      "additionalProperties": false,
+      "x-group": "window",
+      "x-order": 1,
+      "x-title": { "zh-CN": "窗口", "en": "Window" },
+      "x-description": { "zh-CN": "控制开机动画窗口的尺寸、圆角与对齐行为", "en": "Control splash window sizing, corners, and alignment" },
+      "properties": {
+        "mode": {
+          "type": "string",
+          "default": "matchApp",
+          "enum": ["matchApp", "fullscreen"],
+          "x-group": "window",
+          "x-order": 1,
+          "x-widget": "segmented",
+          "x-enumLabels": {
+            "matchApp": { "zh-CN": "跟随应用窗口", "en": "Match app window" },
+            "fullscreen": { "zh-CN": "全屏", "en": "Fullscreen" }
+          },
+          "x-title": { "zh-CN": "窗口模式", "en": "Window mode" },
+          "x-description": { "zh-CN": "跟随上次 Antigravity 窗口位置，或全屏播放", "en": "Match the last Antigravity window bounds or play fullscreen" }
+        },
+        "defaultSizeRatio": {
+          "type": "number",
+          "default": 0.8,
+          "minimum": 0.3,
+          "maximum": 1.0,
+          "x-group": "window",
+          "x-order": 2,
+          "x-widget": "slider",
+          "x-step": 0.05,
+          "x-title": { "zh-CN": "默认窗口占比", "en": "Default size ratio" },
+          "x-description": { "zh-CN": "首次冷启动尚无窗口缓存时的默认屏幕占比", "en": "Default screen ratio when no cached window bounds exist" }
+        },
+        "cornerRadius": {
+          "type": "string",
+          "default": "auto",
+          "pattern": "^(auto|[0-9]|[1-5][0-9]|6[0-4])$",
+          "x-group": "window",
+          "x-order": 3,
+          "x-widget": "text",
+          "x-title": { "zh-CN": "窗口圆角", "en": "Corner radius" },
+          "x-description": { "zh-CN": "填写 auto 跟随系统圆角，或 0–64 的整数像素值", "en": "Use auto for system corners, or an integer pixel value from 0 to 64" }
+        },
+        "alignCorrection": {
+          "type": "boolean",
+          "default": true,
+          "x-group": "window",
+          "x-order": 4,
+          "x-widget": "toggle",
+          "x-title": { "zh-CN": "就绪时自动对齐", "en": "Align on ready" },
+          "x-description": { "zh-CN": "检测到 Antigravity 实际窗口位置偏差较大时平滑对齐", "en": "Smoothly align to the actual Antigravity window when bounds differ" }
+        }
+      }
+    },
+    "playback": {
+      "type": "object",
+      "additionalProperties": false,
+      "x-group": "playback",
+      "x-order": 1,
+      "x-title": { "zh-CN": "播放", "en": "Playback" },
+      "x-description": { "zh-CN": "控制播放模式、倍速与无障碍选项", "en": "Control play mode, speed, and accessibility" },
+      "properties": {
+        "playMode": {
+          "type": "string",
+          "default": "auto",
+          "enum": ["auto", "full", "compact", "minimal"],
+          "x-group": "playback",
+          "x-order": 1,
+          "x-widget": "segmented",
+          "x-enumLabels": {
+            "auto": { "zh-CN": "自动", "en": "Auto" },
+            "full": { "zh-CN": "完整", "en": "Full" },
+            "compact": { "zh-CN": "精简", "en": "Compact" },
+            "minimal": { "zh-CN": "极简", "en": "Minimal" }
+          },
+          "x-title": { "zh-CN": "播放模式", "en": "Play mode" },
+          "x-description": { "zh-CN": "自动模式会先播放几次完整版，之后切换为精简版", "en": "Auto plays full mode for the first few runs, then switches to compact" }
+        },
+        "fullPlaysBeforeCompact": {
+          "type": "integer",
+          "default": 3,
+          "minimum": 0,
+          "maximum": 1000,
+          "x-group": "playback",
+          "x-order": 2,
+          "x-widget": "number",
+          "x-step": 1,
+          "x-title": { "zh-CN": "完整版播放次数", "en": "Full plays before compact" },
+          "x-description": { "zh-CN": "自动模式下每个动画播放多少次完整版后再转为精简版", "en": "Number of full plays per animation before auto switches to compact" }
+        },
+        "playbackRate": {
+          "type": "number",
+          "default": 1.0,
+          "minimum": 0.25,
+          "maximum": 4.0,
+          "x-group": "playback",
+          "x-order": 3,
+          "x-widget": "slider",
+          "x-step": 0.05,
+          "x-unit": "x",
+          "x-title": { "zh-CN": "播放倍速", "en": "Playback rate" },
+          "x-description": { "zh-CN": "调整动画播放速度，1.0x 为原速", "en": "Adjust animation speed; 1.0x is normal speed" }
+        },
+        "respectReducedMotion": {
+          "type": "boolean",
+          "default": true,
+          "x-group": "playback",
+          "x-order": 4,
+          "x-widget": "toggle",
+          "x-title": { "zh-CN": "遵循系统“减少动态效果”", "en": "Respect reduced motion" },
+          "x-description": { "zh-CN": "系统开启减少动态效果时自动使用极简模式", "en": "Automatically use minimal mode when OS reduced motion is enabled" }
+        }
+      }
+    },
+    "readiness": {
+      "type": "object",
+      "additionalProperties": false,
+      "x-group": "readiness",
+      "x-order": 1,
+      "x-title": { "zh-CN": "就绪等待", "en": "Readiness" },
+      "x-description": { "zh-CN": "控制如何等待 Antigravity 主窗口就绪与超时保护", "en": "Control waiting for Antigravity main window readiness and timeouts" },
+      "properties": {
+        "waitForApp": {
+          "type": "boolean",
+          "default": true,
+          "x-group": "readiness",
+          "x-order": 1,
+          "x-widget": "toggle",
+          "x-title": { "zh-CN": "等待应用窗口就绪", "en": "Wait for app window" },
+          "x-description": { "zh-CN": "开启后动画会在等待阶段呼吸，直到主窗口可见后退场", "en": "Hold in breathing wait state until the main window is ready" }
+        },
+        "readySettleMs": {
+          "type": "integer",
+          "default": 250,
+          "minimum": 0,
+          "maximum": 5000,
+          "x-group": "readiness",
+          "x-order": 2,
+          "x-widget": "number",
+          "x-step": 50,
+          "x-unit": "ms",
+          "x-title": { "zh-CN": "窗口稳定等待", "en": "Ready settle delay" },
+          "x-description": { "zh-CN": "检测到窗口后再等待一段时间，避免首帧白屏", "en": "Delay after detecting the window to avoid initial blank frame" }
+        },
+        "maxWaitForAppMs": {
+          "type": "integer",
+          "default": 8000,
+          "minimum": 500,
+          "maximum": 60000,
+          "x-group": "readiness",
+          "x-order": 3,
+          "x-widget": "number",
+          "x-step": 500,
+          "x-unit": "ms",
+          "x-title": { "zh-CN": "最长等待应用时间", "en": "Max wait for app" },
+          "x-description": { "zh-CN": "超过此时长仍未检测到窗口时自动退场", "en": "Exit automatically if the app window is not detected within this duration" }
+        },
+        "watchdogMs": {
+          "type": "integer",
+          "default": 15000,
+          "minimum": 2000,
+          "maximum": 120000,
+          "x-group": "readiness",
+          "x-order": 4,
+          "x-widget": "number",
+          "x-step": 1000,
+          "x-unit": "ms",
+          "x-advanced": true,
+          "x-title": { "zh-CN": "看门狗超时", "en": "Watchdog timeout" },
+          "x-description": { "zh-CN": "兜底最长播放时间，防止动画窗口异常驻留", "en": "Hard safety timeout to ensure the splash window never stays stuck" }
+        }
+      }
+    },
+    "theme": {
+      "type": "object",
+      "additionalProperties": false,
+      "x-group": "theme",
+      "x-order": 1,
+      "x-title": { "zh-CN": "主题", "en": "Theme" },
+      "x-description": { "zh-CN": "控制退场光晕颜色与深浅色主题探测", "en": "Control exit bloom colors and light/dark theme detection" },
+      "properties": {
+        "exitTheme": {
+          "type": "string",
+          "default": "auto",
+          "enum": ["auto", "light", "dark"],
+          "x-group": "theme",
+          "x-order": 1,
+          "x-widget": "segmented",
+          "x-enumLabels": {
+            "auto": { "zh-CN": "自动探测", "en": "Auto" },
+            "light": { "zh-CN": "浅色", "en": "Light" },
+            "dark": { "zh-CN": "深色", "en": "Dark" }
+          },
+          "x-title": { "zh-CN": "退场主题", "en": "Exit theme" },
+          "x-description": { "zh-CN": "自动探测 Antigravity / 系统主题，或手动指定", "en": "Auto-detect Antigravity/OS theme or override manually" }
+        },
+        "lightBloomColor": {
+          "type": "string",
+          "default": "#FFFFFF",
+          "pattern": "^#[0-9A-Fa-f]{6}$",
+          "x-group": "theme",
+          "x-order": 2,
+          "x-widget": "color",
+          "x-title": { "zh-CN": "浅色退场光晕色", "en": "Light bloom color" },
+          "x-description": { "zh-CN": "浅色主题退场结束时铺满屏幕的颜色", "en": "Color that fills the screen at the end of light-theme exit" }
+        },
+        "darkBloomColor": {
+          "type": "string",
+          "default": "#1F1F1F",
+          "pattern": "^#[0-9A-Fa-f]{6}$",
+          "x-group": "theme",
+          "x-order": 3,
+          "x-widget": "color",
+          "x-title": { "zh-CN": "深色退场光晕色", "en": "Dark bloom color" },
+          "x-description": { "zh-CN": "深色主题退场结束时铺满屏幕的颜色", "en": "Color that fills the screen at the end of dark-theme exit" }
+        }
+      }
+    },
+    "animation": {
+      "type": "object",
+      "additionalProperties": false,
+      "x-hidden": true,
+      "x-title": { "zh-CN": "动画选择", "en": "Animation selection" },
+      "x-description": { "zh-CN": "由动画库页面管理", "en": "Managed in the Animations tab" },
+      "properties": {
+        "selection": {
+          "type": "string",
+          "default": "fixed",
+          "enum": ["fixed", "random", "sequence", "daily"],
+          "x-title": { "zh-CN": "选择方式", "en": "Selection mode" },
+          "x-description": { "zh-CN": "决定每次冷启动如何挑选动画", "en": "How an animation is chosen on each cold start" }
+        },
+        "active": {
+          "type": "string",
+          "default": "gemini-hello",
+          "minLength": 2,
+          "maxLength": 41,
+          "pattern": "^[a-z0-9][a-z0-9-]{1,40}$",
+          "x-title": { "zh-CN": "当前动画", "en": "Active animation" },
+          "x-description": { "zh-CN": "固定模式下播放的动画 ID", "en": "Animation ID played in fixed mode" }
+        },
+        "pool": {
+          "type": "array",
+          "default": [],
+          "maxItems": 100,
+          "items": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 41,
+            "pattern": "^[a-z0-9][a-z0-9-]{1,40}$"
+          },
+          "x-title": { "zh-CN": "轮换候选池", "en": "Rotation pool" },
+          "x-description": { "zh-CN": "非固定模式下的候选动画列表，留空表示全部有效动画", "en": "Candidate animations for rotation; empty means all valid animations" }
+        },
+        "overrides": {
+          "type": "object",
+          "default": {},
+          "x-title": { "zh-CN": "动画覆盖参数", "en": "Animation overrides" },
+          "x-description": { "zh-CN": "按动画 ID 保存的参数与时长覆盖值", "en": "Per-animation timing and parameter overrides" }
+        }
+      }
+    },
+    "runtimeTimings": {
+      "type": "object",
+      "additionalProperties": false,
+      "x-group": "advanced",
+      "x-order": 2,
+      "x-advanced": true,
+      "x-title": { "zh-CN": "公共时长", "en": "Runtime timings" },
+      "x-description": { "zh-CN": "所有动画共用的跳过、极简与呼吸节奏时长", "en": "Shared timings for skip fade, minimal mode, and breathing" },
+      "properties": {
+        "skipFadeMs": {
+          "type": "integer",
+          "default": 220,
+          "minimum": 0,
+          "maximum": 5000,
+          "x-group": "advanced",
+          "x-order": 10,
+          "x-widget": "number",
+          "x-step": 20,
+          "x-unit": "ms",
+          "x-advanced": true,
+          "x-title": { "zh-CN": "跳过淡出时长", "en": "Skip fade duration" },
+          "x-description": { "zh-CN": "点击或按 Esc/空格跳过时的淡出时长", "en": "Fade-out duration when skipped via click, Esc, or Space" }
+        },
+        "minimalInMs": {
+          "type": "integer",
+          "default": 250,
+          "minimum": 0,
+          "maximum": 5000,
+          "x-group": "advanced",
+          "x-order": 11,
+          "x-widget": "number",
+          "x-step": 25,
+          "x-unit": "ms",
+          "x-advanced": true,
+          "x-title": { "zh-CN": "极简模式淡入", "en": "Minimal fade-in" },
+          "x-description": { "zh-CN": "极简模式主画面淡入时长", "en": "Fade-in duration in minimal mode" }
+        },
+        "minimalOutMs": {
+          "type": "integer",
+          "default": 300,
+          "minimum": 0,
+          "maximum": 5000,
+          "x-group": "advanced",
+          "x-order": 12,
+          "x-widget": "number",
+          "x-step": 25,
+          "x-unit": "ms",
+          "x-advanced": true,
+          "x-title": { "zh-CN": "极简模式淡出", "en": "Minimal fade-out" },
+          "x-description": { "zh-CN": "极简模式窗口淡出时长", "en": "Fade-out duration in minimal mode" }
+        },
+        "breathPeriodMs": {
+          "type": "integer",
+          "default": 1600,
+          "minimum": 200,
+          "maximum": 10000,
+          "x-group": "advanced",
+          "x-order": 13,
+          "x-widget": "number",
+          "x-step": 100,
+          "x-unit": "ms",
+          "x-advanced": true,
+          "x-title": { "zh-CN": "等待呼吸周期", "en": "Breathing period" },
+          "x-description": { "zh-CN": "等待阶段呼吸曲线的完整周期时长", "en": "Full cycle period for wait-phase breathing" }
+        }
+      }
+    },
+    "stats": {
+      "type": "object",
+      "additionalProperties": false,
+      "x-group": "advanced",
+      "x-order": 3,
+      "x-advanced": true,
+      "x-title": { "zh-CN": "统计", "en": "Statistics" },
+      "x-description": { "zh-CN": "冷启动记录保留设置", "en": "Cold-start run history retention" },
+      "properties": {
+        "maxRuns": {
+          "type": "integer",
+          "default": 200,
+          "minimum": 20,
+          "maximum": 1000,
+          "x-group": "advanced",
+          "x-order": 20,
+          "x-widget": "number",
+          "x-step": 20,
+          "x-advanced": true,
+          "x-title": { "zh-CN": "最多保留记录数", "en": "Max stored runs" },
+          "x-description": { "zh-CN": "runs.jsonl 最多保留的历史冷启动条数（20–1000）", "en": "Maximum number of cold-start entries kept in runs.jsonl (20–1000)" }
+        }
+      }
+    },
+    "debug": {
+      "type": "object",
+      "additionalProperties": false,
+      "x-group": "advanced",
+      "x-order": 4,
+      "x-advanced": true,
+      "x-title": { "zh-CN": "调试", "en": "Debug" },
+      "x-description": { "zh-CN": "开发和排障辅助选项", "en": "Diagnostics and developer options" },
+      "properties": {
+        "showPhaseOverlay": {
+          "type": "boolean",
+          "default": false,
+          "x-group": "advanced",
+          "x-order": 30,
+          "x-widget": "toggle",
+          "x-advanced": true,
+          "x-title": { "zh-CN": "显示阶段调试浮层", "en": "Show phase overlay" },
+          "x-description": { "zh-CN": "播放时在角落显示当前阶段、时间和帧率信息", "en": "Show phase, time, and FPS overlay during playback" }
+        }
+      }
+    }
+  }
+}

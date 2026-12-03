@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Antigravity Splash Manager</title>
+  <!-- INLINE_STYLES -->
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <header class="app-header">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <span id="hdr-title" class="brand-title">开机动画</span>
+        <span id="hdr-ver" class="badge subtle">v3.0.0</span>
+      </div>
+      <div class="header-actions">
+        <button id="btn-quick-preview" class="btn btn-primary btn-sm" type="button">预览</button>
+      </div>
+    </header>
+
+    <nav id="tab-bar" class="tab-bar" role="tablist">
+      <button class="tab-btn active" data-tab="overview" role="tab">概览</button>
+      <button class="tab-btn" data-tab="stats" role="tab">冷启动统计</button>
+      <button class="tab-btn" data-tab="animations" role="tab">动画库</button>
+      <button class="tab-btn" data-tab="settings" role="tab">设置</button>
+      <button class="tab-btn" data-tab="maintenance" role="tab">维护</button>
+    </nav>
+
+    <main id="tab-content" class="tab-content">
+      <div class="loading-box">正在连接插件后台…</div>
+    </main>
+  </div>
+
+  <!-- Animation params drawer -->
+  <div id="drawer-backdrop" class="drawer-backdrop hidden">
+    <div class="drawer" role="dialog" aria-modal="true">
+      <div class="drawer-header">
+        <h3 id="drawer-title">动画参数</h3>
+        <button id="drawer-close" class="btn btn-ghost btn-sm" type="button">✕</button>
+      </div>
+      <div id="drawer-body" class="drawer-body"></div>
+      <div class="drawer-footer">
+        <button id="drawer-reset" class="btn btn-ghost btn-sm" type="button">恢复默认</button>
+        <button id="drawer-done" class="btn btn-primary btn-sm" type="button">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast notification -->
+  <div id="toast" class="toast hidden"></div>
+
+  <!-- INLINE_SDK -->
+  <!-- INLINE_APP -->
+</body>
+</html>

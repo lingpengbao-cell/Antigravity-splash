@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://user.agsplash.example agsplash://user; style-src 'self' 'unsafe-inline' https://user.agsplash.example agsplash://user; img-src 'self' https://user.agsplash.example agsplash://user data: blob:; font-src 'self' https://user.agsplash.example agsplash://user data:; media-src 'self' https://user.agsplash.example agsplash://user blob:; connect-src 'self' https://user.agsplash.example agsplash://user;" />
+  <title>Antigravity Splash</title>
+  <link rel="stylesheet" href="runtime.css" />
+</head>
+<body>
+  <div id="ag-splash-overlay">
+    <div id="ag-anim-root"></div>
+    <canvas id="ag-splash-canvas"></canvas>
+    <div class="ag-skip-hint">点击、Esc 或空格跳过</div>
+  </div>
+  <div id="ag-debug-overlay"></div>
+  <button id="ag-browser-replay" type="button">重播动画</button>
+  <script src="lib.js"></script>
+  <script src="runtime.js"></script>
+</body>
+</html>

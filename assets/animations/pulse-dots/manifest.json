@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 1,
+  "apiVersion": 1,
+  "id": "pulse-dots",
+  "name": { "zh-CN": "四色光点汇聚", "en": "Pulse Dots" },
+  "description": {
+    "zh-CN": "Google 四色光点旋转汇聚成流光光球，再放大穿入界面。",
+    "en": "Four Google-colored dots spiral into a glowing orb, then zoom into the app."
+  },
+  "version": "1.0.0",
+  "author": { "name": "Antigravity Splash" },
+  "license": "MIT",
+  "entry": "animation.js",
+  "thumbnail": "thumb.svg",
+  "minRuntime": "3.0.0",
+  "modes": ["full", "compact", "minimal"],
+  "themes": ["light", "dark"],
+  "tags": ["minimal", "google", "orb"],
+  "exit": { "fadeStartAt": 0.7 },
+  "preload": { "timeoutMs": 800 },
+  "ui": { "showSkipHint": true },
+  "timings": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "introMs":    { "type": "integer", "default": 500, "minimum": 0,   "maximum": 3000, "x-unit": "ms", "x-order": 1, "x-title": { "zh-CN": "光点淡入", "en": "Dots fade-in" } },
+      "convergeMs": { "type": "integer", "default": 700, "minimum": 100, "maximum": 3000, "x-unit": "ms", "x-order": 2, "x-title": { "zh-CN": "旋转汇聚", "en": "Converge" } },
+      "mergeMs":    { "type": "integer", "default": 450, "minimum": 100, "maximum": 2000, "x-unit": "ms", "x-order": 3, "x-title": { "zh-CN": "融合成光球", "en": "Merge" } },
+      "holdMinMs":  { "type": "integer", "default": 300, "minimum": 0,   "maximum": 3000, "x-unit": "ms", "x-order": 4, "x-title": { "zh-CN": "最短静止", "en": "Min hold" } },
+      "exitMs":     { "type": "integer", "default": 700, "minimum": 200, "maximum": 2000, "x-unit": "ms", "x-order": 5, "x-title": { "zh-CN": "放大退场", "en": "Exit zoom" } }
+    }
+  },
+  "params": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "ringRadius": {
+        "type": "number", "default": 0.18, "minimum": 0.08, "maximum": 0.3, "x-widget": "slider", "x-step": 0.01, "x-order": 1,
+        "x-title": { "zh-CN": "环半径", "en": "Ring radius" },
+        "x-description": { "zh-CN": "相对窗口短边的比例", "en": "Relative to the shorter window edge" }
+      },
+      "spinSpeed": {
+        "type": "number", "default": 0.6, "minimum": 0, "maximum": 2, "x-widget": "slider", "x-step": 0.1, "x-unit": "x", "x-order": 2,
+        "x-title": { "zh-CN": "环境旋转速度", "en": "Ambient spin" }
+      },
+      "showRing": {
+        "type": "boolean", "default": true, "x-widget": "toggle", "x-order": 3,
+        "x-title": { "zh-CN": "显示参考环", "en": "Show guide ring" }
+      }
+    }
+  }
+}

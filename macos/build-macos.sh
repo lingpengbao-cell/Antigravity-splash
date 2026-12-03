@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# 在 macOS 上编译生成零外部依赖的原生 AntigravitySplash.app 启动器（v2）
+# 在 macOS 上编译生成零外部依赖的原生 AntigravitySplash.app 启动器 + AntigravitySplashMcp（v3）
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 OUT_APP="${1:-${ROOT_DIR}/AntigravitySplash.app}"
@@ -11,12 +11,11 @@ if ! command -v swiftc >/dev/null 2>&1; then
   exit 1
 fi
 
-VERSION="2.0.0"
+VERSION="3.0.0"
 if [ -f "${ROOT_DIR}/VERSION" ]; then
   VERSION="$(tr -d ' \t\r\n' < "${ROOT_DIR}/VERSION")"
 fi
 
-# 自动识别原生 CPU 架构（即使在 Rosetta 终端中运行也能在 Apple Silicon 上编出原生 arm64）
 ARCH="$(uname -m)"
 if [ "${ARCH}" = "x86_64" ] && [ "$(sysctl -in sysctl.proc_translated 2>/dev/null || echo 0)" = "1" ]; then
   ARCH="arm64"
@@ -24,29 +23,53 @@ fi
 MIN_MACOS="12.0"
 TARGET_TRIPLE="${ARCH}-apple-macos${MIN_MACOS}"
 
+# 构建管理面板 HTML
+if [ -f "${ROOT_DIR}/tools/build-ui.sh" ]; then
+  chmod +x "${ROOT_DIR}/tools/build-ui.sh"
+  "${ROOT_DIR}/tools/build-ui.sh" "${ROOT_DIR}/ui/dist/manager.html"
+fi
+
 echo "正在为 ${TARGET_TRIPLE} 构建 AntigravitySplash.app v${VERSION} -> ${OUT_APP} ..."
 rm -rf "${OUT_APP}"
-mkdir -p "${OUT_APP}/Contents/MacOS" "${OUT_APP}/Contents/Resources/assets"
+mkdir -p "${OUT_APP}/Contents/MacOS" "${OUT_APP}/Contents/Resources/assets" "${OUT_APP}/Contents/Resources/ui" "${OUT_APP}/Contents/Resources/docs"
 
-# 编译 macos/src/*.swift，显式指定 -target 兼容 macOS 12+
+SHARED_SRCS=(
+  "${SCRIPT_DIR}/src/Shared/PathsAndLog.swift"
+  "${SCRIPT_DIR}/src/Shared/SchemaValidator.swift"
+  "${SCRIPT_DIR}/src/Shared/ConfigAndState.swift"
+  "${SCRIPT_DIR}/src/Shared/AnimationCatalog.swift"
+)
+
+# 1. 编译启动器 AntigravitySplash
 swiftc -O \
   -target "${TARGET_TRIPLE}" \
   -framework Cocoa \
   -framework WebKit \
   -framework QuartzCore \
-  "${SCRIPT_DIR}/src/PathsAndLog.swift" \
-  "${SCRIPT_DIR}/src/ConfigAndState.swift" \
-  "${SCRIPT_DIR}/src/WindowAndTheme.swift" \
-  "${SCRIPT_DIR}/src/main.swift" \
+  "${SHARED_SRCS[@]}" \
+  "${SCRIPT_DIR}/src/Launcher/WindowAndTheme.swift" \
+  "${SCRIPT_DIR}/src/Launcher/SchemeHandler.swift" \
+  "${SCRIPT_DIR}/src/Launcher/main.swift" \
   -o "${OUT_APP}/Contents/MacOS/AntigravitySplash"
 
-chmod +x "${OUT_APP}/Contents/MacOS/AntigravitySplash"
+# 2. 编译插件后台 AntigravitySplashMcp
+swiftc -O \
+  -target "${TARGET_TRIPLE}" \
+  "${SHARED_SRCS[@]}" \
+  "${SCRIPT_DIR}/src/Mcp/McpServer.swift" \
+  -o "${OUT_APP}/Contents/MacOS/AntigravitySplashMcp"
 
-cp "${ROOT_DIR}/assets/splash.html" "${OUT_APP}/Contents/Resources/assets/splash.html"
+chmod +x "${OUT_APP}/Contents/MacOS/AntigravitySplash" "${OUT_APP}/Contents/MacOS/AntigravitySplashMcp"
+
+cp -R "${ROOT_DIR}/assets/runtime" "${OUT_APP}/Contents/Resources/assets/runtime"
+cp -R "${ROOT_DIR}/assets/animations" "${OUT_APP}/Contents/Resources/assets/animations"
 cp "${ROOT_DIR}/splash-config.default.json" "${OUT_APP}/Contents/Resources/splash-config.default.json"
+cp "${ROOT_DIR}/config.schema.json" "${OUT_APP}/Contents/Resources/config.schema.json"
+[ -f "${ROOT_DIR}/ui/dist/manager.html" ] && cp "${ROOT_DIR}/ui/dist/manager.html" "${OUT_APP}/Contents/Resources/ui/manager.html"
+[ -f "${ROOT_DIR}/docs/ANIMATION-GUIDE.md" ] && cp "${ROOT_DIR}/docs/ANIMATION-GUIDE.md" "${OUT_APP}/Contents/Resources/docs/ANIMATION-GUIDE.md"
+cp "${SCRIPT_DIR}/uninstall-macos.sh" "${OUT_APP}/Contents/Resources/uninstall-macos.sh"
 printf '%s\n' "${VERSION}" > "${OUT_APP}/Contents/Resources/VERSION"
 
-# 如本机已安装 /Applications/Antigravity.app，自动复用其应用图标
 ICON_PLIST=""
 if [ -d "/Applications/Antigravity.app/Contents/Resources" ]; then
   ICNS_SRC="$(find "/Applications/Antigravity.app/Contents/Resources" -maxdepth 1 -name '*.icns' | head -n 1 || true)"
@@ -95,18 +118,9 @@ ${ICON_PLIST}
 </plist>
 EOF
 
-# 清除 quarantine 隔离属性并进行本地 Ad-hoc 签名（用户配置位于 Application Support，后续改配置不会破坏签名）
 xattr -cr "${OUT_APP}" 2>/dev/null || true
 if command -v codesign >/dev/null 2>&1; then
   codesign --force --deep --sign - "${OUT_APP}" >/dev/null 2>&1 || true
 fi
 
-touch "${OUT_APP}"
-LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
-if [ -x "${LSREG}" ]; then
-  "${LSREG}" -f "${OUT_APP}" >/dev/null 2>&1 || true
-fi
-
 echo "构建完成：${OUT_APP} (v${VERSION})"
-echo "预览测试：\"${OUT_APP}/Contents/MacOS/AntigravitySplash\" --preview"
-echo "用户配置：~/Library/Application Support/AntigravitySplash/splash-config.json"

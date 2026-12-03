@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "apiVersion": 1,
+  "id": "gemini-hello",
+  "name": {
+    "zh-CN": "Hello 与四芒星",
+    "en": "Gemini Hello"
+  },
+  "description": {
+    "zh-CN": "经典单线花体 Hello 书写后，四边光轨汇入勾勒出流光四芒星并穿入界面。",
+    "en": "Cursive Hello stroke followed by converging light trails forming the glowing four-point star."
+  },
+  "version": "1.0.0",
+  "author": {
+    "name": "Antigravity Splash"
+  },
+  "license": "MIT",
+  "entry": "animation.js",
+  "thumbnail": "thumb.svg",
+  "minRuntime": "3.0.0",
+  "modes": ["full", "compact", "minimal"],
+  "themes": ["light", "dark"],
+  "tags": ["classic", "google", "star"],
+  "exit": {
+    "fadeStartAt": 0.64
+  },
+  "preload": {
+    "timeoutMs": 800
+  },
+  "ui": {
+    "showSkipHint": true
+  },
+  "timings": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "helloDrawMs": { "type": "integer", "default": 1200, "minimum": 100, "maximum": 5000, "x-unit": "ms", "x-order": 1, "x-title": { "zh-CN": "Hello 书写", "en": "Hello draw" } },
+      "helloHoldMs": { "type": "integer", "default": 400, "minimum": 0, "maximum": 3000, "x-unit": "ms", "x-order": 2, "x-title": { "zh-CN": "Hello 停留", "en": "Hello hold" } },
+      "helloFadeMs": { "type": "integer", "default": 360, "minimum": 50, "maximum": 2000, "x-unit": "ms", "x-order": 3, "x-title": { "zh-CN": "Hello 淡出", "en": "Hello fade" } },
+      "trailsOverlapMs": { "type": "integer", "default": 200, "minimum": 0, "maximum": 1000, "x-unit": "ms", "x-order": 4, "x-advanced": true, "x-title": { "zh-CN": "光轨提前重叠", "en": "Trails overlap" } },
+      "trailsInMs": { "type": "integer", "default": 560, "minimum": 100, "maximum": 3000, "x-unit": "ms", "x-order": 5, "x-title": { "zh-CN": "四边光轨汇入", "en": "Trails converge" } },
+      "starTraceMs": { "type": "integer", "default": 520, "minimum": 100, "maximum": 3000, "x-unit": "ms", "x-order": 6, "x-title": { "zh-CN": "星芒轮廓勾勒", "en": "Star trace" } },
+      "retractOverlapMs": { "type": "integer", "default": 100, "minimum": 0, "maximum": 1000, "x-unit": "ms", "x-order": 7, "x-advanced": true, "x-title": { "zh-CN": "光轨回缩重叠", "en": "Retract overlap" } },
+      "starColorRetractMs": { "type": "integer", "default": 640, "minimum": 100, "maximum": 3000, "x-unit": "ms", "x-order": 8, "x-title": { "zh-CN": "着色与光轨回缩", "en": "Color & retract" } },
+      "starHoldMinMs": { "type": "integer", "default": 300, "minimum": 0, "maximum": 3000, "x-unit": "ms", "x-order": 9, "x-title": { "zh-CN": "星芒最短静止", "en": "Star min hold" } },
+      "exitMs": { "type": "integer", "default": 800, "minimum": 200, "maximum": 3000, "x-unit": "ms", "x-order": 10, "x-title": { "zh-CN": "穿入退场", "en": "Exit bloom" } }
+    }
+  },
+  "params": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  }
+}
