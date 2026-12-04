@@ -350,6 +350,8 @@ namespace AntigravitySplashLauncher
         public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
         public const int DWMWCP_DONOTROUND = 1;
         public const int DWMWCP_ROUND = 2;
+        public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+        public const uint SWP_SHOWWINDOW = 0x0040;
         public const uint SPI_GETCLIENTAREAANIMATION = 0x1042;
         public const uint MONITOR_DEFAULTTONEAREST = 2;
         public const int MDT_EFFECTIVE_DPI = 0;
@@ -375,6 +377,9 @@ namespace AntigravitySplashLauncher
 
         [DllImport("user32.dll")]
         public static extern bool SetProcessDPIAware();
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         public static extern IntPtr LoadLibraryEx(string lpFileName, IntPtr hFile, uint dwFlags);

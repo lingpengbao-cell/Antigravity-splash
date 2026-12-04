@@ -46,6 +46,8 @@ enum AnimationCatalog {
         return result.sorted { a, b in
             if a.id == "gemini-hello" && b.id != "gemini-hello" { return true }
             if b.id == "gemini-hello" && a.id != "gemini-hello" { return false }
+            if a.id == "pulse-dots" && b.id != "pulse-dots" { return true }
+            if b.id == "pulse-dots" && a.id != "pulse-dots" { return false }
             return a.id < b.id
         }
     }
@@ -137,7 +139,7 @@ enum AnimationCatalog {
         let valid = catalog.filter { $0.valid }
         guard !valid.isEmpty else { return (nil, false) }
         let byId = Dictionary(uniqueKeysWithValues: valid.map { ($0.id, $0) })
-        let fallback = byId["gemini-hello"] ?? valid[0]
+        let fallback = byId["gemini-hello"] ?? byId["pulse-dots"] ?? valid[0]
 
         if let ov = cliOverride, !ov.isEmpty { return (byId[ov] ?? fallback, false) }
         let sel = config.animSelection

@@ -9,7 +9,7 @@ AGENT_LABEL="local.antigravity.splash-agent"
 AGENT_DIR="${HOME}/Library/LaunchAgents"
 AGENT_PLIST="${AGENT_DIR}/${AGENT_LABEL}.plist"
 
-VERSION="3.0.3"
+VERSION="3.0.4"
 if [ -f "${ROOT_DIR}/VERSION" ]; then
   VERSION="$(tr -d ' \t\r\n' < "${ROOT_DIR}/VERSION")"
 fi

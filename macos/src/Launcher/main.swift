@@ -24,6 +24,11 @@ final class SplashWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 
+    // Prevent AppKit from clamping borderless full-screen splash windows back to visibleFrame (Dock/Menu Bar gap)
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        return isDevWindow ? super.constrainFrameRect(frameRect, to: screen) : frameRect
+    }
+
     override func keyDown(with event: NSEvent) {
         if !isDevWindow && (event.keyCode == 53 || event.keyCode == 49) {
             onSkipRequested?()
@@ -56,6 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var window: SplashWindow?
     private var webView: WKWebView?
     private var schemeHandler: AgSplashSchemeHandler?
+    private var activeCoverFullScreen: Bool = false
 
     private var watchdogTimer: Timer?
     private var maxWaitTimer: Timer?
@@ -142,12 +148,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
         if cursorMutated { StateStore.save(state) }
         actualAnimationId = selected.id
-        let fallbackAnim = catalog.first(where: { $0.valid && $0.id == "gemini-hello" }) ?? selected
+        let fallbackAnim = catalog.first(where: { $0.valid && $0.id == "gemini-hello" })
+            ?? catalog.first(where: { $0.valid && $0.id == "pulse-dots" })
+            ?? selected
 
         let reducedMotion = MacThemeProbe.detectReducedMotion()
         resolvedTheme = MacThemeProbe.resolveExitTheme(config.exitTheme)
         resolvedPlayMode = resolvePlayMode(animId: selected.id, reducedMotion: reducedMotion)
-        let placement = MacAppLocator.resolveInitialPlacement(config: config, state: state)
+        let placement = MacAppLocator.resolveInitialPlacement(
+            config: config, state: state, isPreview: cli.previewMode, targetBundleId: targetBundleId)
+        SplashLogger.shared.info("macOS placement: rect=\(placement.nsRect) max=\(placement.isMaximized) full=\(placement.isFullScreen) source=\(placement.source)")
 
         showSplashWindow(
             selected: selected, fallbackAnim: fallbackAnim, catalog: catalog,
@@ -184,11 +194,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             win.center()
         } else {
             let isMatchApp = config.windowMode.caseInsensitiveCompare("matchApp") == .orderedSame
+            let coverFullScreen = !isMatchApp || placement.isFullScreen
+            self.activeCoverFullScreen = coverFullScreen
             win.isOpaque = false
             win.backgroundColor = .clear
-            win.level = isMatchApp ? .floating : .screenSaver
-            win.collectionBehavior = isMatchApp ? [.fullScreenAuxiliary] : [.canJoinAllSpaces, .fullScreenAuxiliary]
+            win.hasShadow = false
+            win.isMovable = false
+            win.level = coverFullScreen ? .screenSaver : .floating
+            win.collectionBehavior = coverFullScreen
+                ? [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+                : [.fullScreenAuxiliary]
+            win.setFrame(rect, display: true)
             win.onSkipRequested = { [weak self] in self?.handleUserSkip() }
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(handleScreenParametersChanged),
+                name: NSApplication.didChangeScreenParametersNotification,
+                object: nil
+            )
         }
 
         var cfgDict = config.toDict()
@@ -228,10 +251,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         webCfg.userContentController = userContent
         webCfg.setURLSchemeHandler(handler, forURLScheme: "agsplash")
 
-        let wv = WKWebView(frame: NSRect(origin: .zero, size: rect.size), configuration: webCfg)
+        let wv = WKWebView(frame: NSRect(origin: .zero, size: win.frame.size), configuration: webCfg)
         wv.setValue(false, forKey: "drawsBackground")
         wv.autoresizingMask = [.width, .height]
         win.contentView = wv
+        if !isDev && activeCoverFullScreen {
+            win.setFrame(rect, display: true)
+        }
         win.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
 
@@ -242,6 +268,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let entry = isDev ? "agsplash://assets/runtime/dev.html" : "agsplash://assets/runtime/host.html"
         if let url = URL(string: entry) {
             wv.load(URLRequest(url: url))
+        }
+    }
+
+    @objc private func handleScreenParametersChanged() {
+        guard !cli.devMode, activeCoverFullScreen, let win = window else { return }
+        if let scr = win.screen ?? NSScreen.main ?? NSScreen.screens.first {
+            win.setFrame(scr.frame, display: true)
         }
     }
 
@@ -369,7 +402,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             }
             state.lastResolvedTheme = resolvedTheme
             if let w = readyWindow {
-                state.lastWindowBounds = WindowBounds(x: Double(w.nsRect.origin.x), y: Double(w.nsRect.origin.y), width: Double(w.nsRect.width), height: Double(w.nsRect.height), maximized: w.isMaximized, fullscreen: w.isFullScreen, monitorId: "")
+                let cg = MacAppLocator.nsRectToCGRect(w.nsRect)
+                state.lastWindowBounds = WindowBounds(
+                    x: Double(cg.origin.x), y: Double(cg.origin.y),
+                    width: Double(cg.size.width), height: Double(cg.size.height),
+                    maximized: w.isMaximized, fullscreen: w.isFullScreen, monitorId: w.monitorId)
             }
             StateStore.save(state)
             let iso = ISO8601DateFormatter().string(from: Date())

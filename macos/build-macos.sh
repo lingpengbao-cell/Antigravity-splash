@@ -24,7 +24,7 @@ if ! command -v swiftc >/dev/null 2>&1; then
   exit 1
 fi
 
-VERSION="3.0.3"
+VERSION="3.0.4"
 if [ -f "${ROOT_DIR}/VERSION" ]; then
   VERSION="$(tr -d ' \t\r\n' < "${ROOT_DIR}/VERSION")"
 fi
@@ -102,6 +102,7 @@ cp -R "${ROOT_DIR}/assets/runtime" "${OUT_APP}/Contents/Resources/assets/runtime
 cp -R "${ROOT_DIR}/assets/animations" "${OUT_APP}/Contents/Resources/assets/animations"
 cp "${ROOT_DIR}/splash-config.default.json" "${OUT_APP}/Contents/Resources/splash-config.default.json"
 cp "${ROOT_DIR}/config.schema.json" "${OUT_APP}/Contents/Resources/config.schema.json"
+[ -f "${ROOT_DIR}/bundle-manifest.json" ] && cp "${ROOT_DIR}/bundle-manifest.json" "${OUT_APP}/Contents/Resources/bundle-manifest.json"
 [ -f "${ROOT_DIR}/ui/dist/manager.html" ] && cp "${ROOT_DIR}/ui/dist/manager.html" "${OUT_APP}/Contents/Resources/ui/manager.html"
 [ -f "${ROOT_DIR}/docs/ANIMATION-GUIDE.md" ] && cp "${ROOT_DIR}/docs/ANIMATION-GUIDE.md" "${OUT_APP}/Contents/Resources/docs/ANIMATION-GUIDE.md"
 cp "${SCRIPT_DIR}/uninstall-macos.sh" "${OUT_APP}/Contents/Resources/uninstall-macos.sh"

@@ -19,7 +19,7 @@ STAGE_DIR="${STAGE_ROOT}/antigravity-splash"
 mkdir -p "${STAGE_DIR}"
 trap 'rm -rf "${STAGE_ROOT}"' EXIT
 
-for f in VERSION CHANGELOG.md README.md splash-config.default.json config.schema.json "一键安装.command" "一键卸载.command"; do
+for f in VERSION CHANGELOG.md README.md splash-config.default.json config.schema.json bundle-manifest.json "一键安装.command" "一键卸载.command"; do
   [ -f "${ROOT_DIR}/${f}" ] && cp "${ROOT_DIR}/${f}" "${STAGE_DIR}/${f}"
 done
 if [ "${MACOS_RELEASE}" = false ]; then

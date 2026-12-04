@@ -1,0 +1,15 @@
+{
+  "repository": "lingpengbao-cell/Antigravity-splash-anime",
+  "defaultRef": "main",
+  "localFallbackDirs": [
+    "../antigravity_splash_anime",
+    "../antgravity_splash_anime"
+  ],
+  "keptBuiltinIds": [
+    "pulse-dots"
+  ],
+  "supportedSchemaVersions": [1],
+  "supportedApiVersions": [1],
+  "maxPackSizeBytes": 20971520,
+  "warnPackSizeBytes": 5242880
+}

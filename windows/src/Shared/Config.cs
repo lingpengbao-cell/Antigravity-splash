@@ -769,7 +769,7 @@ namespace AntigravitySplashLauncher
             Dictionary<string, object> fallbackAnimation)
         {
             var dict = ToSerializableDict();
-            dict["version"] = version ?? "3.0.3";
+            dict["version"] = version ?? "3.0.4";
             dict["reducedMotion"] = reducedMotion;
             dict["resolvedTheme"] = resolvedTheme ?? "light";
             dict["resolvedPlayMode"] = resolvedPlayMode ?? "full";

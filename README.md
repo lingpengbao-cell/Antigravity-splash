@@ -1,4 +1,4 @@
-# Antigravity 开机动画启动器 & 插件（v3.0.3）
+# Antigravity 开机动画启动器 & 插件（v3.0.4）
 
 面向 **Antigravity 2.0 桌面端** 的无损原生开机动画启动器与管理插件：完全不修改宿主 `app.asar`，抗客户端自动更新，支持 **Windows 10/11（x64）** 与 **macOS 12+（arm64 / x86_64）**。
 
@@ -40,19 +40,20 @@
 
 ```text
 Antigravity-splash/
-├── VERSION                          # 唯一版本号来源（当前 3.0.3）
+├── VERSION                          # 唯一版本号来源（当前 3.0.4）
 ├── CHANGELOG.md
 ├── README.md
 ├── 一键安装.bat / 一键卸载.bat       # Windows 零终端双击安装/卸载入口（支持优雅重启与任务栏图标还原）
 ├── 一键安装.command / 一键卸载.command # macOS 零终端双击安装/卸载入口（预编译免 Xcode CLT + 优雅重启）
 ├── config.schema.json               # v3 配置 JSON Schema（双端共用）
 ├── splash-config.default.json       # 只读默认配置模板
-├── .github/workflows/release.yml    # GitHub Actions 双端预编译自动发布工作流
+├── .github/workflows/release.yml    # GitHub Actions 双仓库自动合包与双端发布工作流
+├── docs/release.md                  # 双仓库合包发版、Secret 配置与本地联调手册
 ├── assets/
 │   ├── runtime/                     # 双端共用运行时（host.html, dev.html, runtime.js, lib.js, runtime.css）
 │   └── animations/
-│       ├── gemini-hello/            # 内置动画：Hello 与四芒星
-│       ├── antigravity/             # 内置动画：Antigravity 品牌流光
+│       ├── pulse-dots/              # 主仓库唯一内置兜底动画（外部动画在构建/发版时自动合包）
+│       └── _template/               # 新动画脚手架模板
 │       ├── pulse-dots/              # 内置动画：四色光点汇聚
 │       └── _template/               # 自定义动画包模板
 ├── ui/
