@@ -174,6 +174,8 @@
           "x-group": "playback",
           "x-order": 3,
           "x-widget": "slider",
+          "x-scale": "log-center",
+          "x-center": 1.0,
           "x-step": 0.05,
           "x-unit": "x",
           "x-title": { "zh-CN": "播放倍速", "en": "Playback rate" },

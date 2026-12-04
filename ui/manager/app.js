@@ -2,7 +2,7 @@
   'use strict';
 
   var SDK = window.McpExtApps;
-  var app = new SDK.App({ name: 'AntigravitySplashManager', version: '3.0.2' }, {});
+  var app = new SDK.App({ name: 'AntigravitySplashManager', version: '3.0.3' }, {});
 
   // State
   var state = {
@@ -153,7 +153,7 @@
   function renderOverview() {
     var ov = state.overview;
     if (!ov) return;
-    document.getElementById('hdr-ver').textContent = 'v' + ((ov.versions && ov.versions.runtime) || '3.0.2');
+    document.getElementById('hdr-ver').textContent = 'v' + ((ov.versions && ov.versions.runtime) || '3.0.3');
 
     var lr = ov.lastRun;
     var sc = ov.shortcuts || {};
@@ -569,6 +569,7 @@
     if (!html) html = '<div style="color:var(--fg-2)">' + tr('该动画没有可配置参数。', 'No configurable parameters.') + '</div>';
     body.innerHTML = html;
     document.getElementById('drawer-backdrop').classList.remove('hidden');
+    bindSliderRealtime(body);
 
     var saveDebounced = debounce(function () {
       var timingsOut = {}, paramsOut = {};
@@ -655,6 +656,7 @@
 
     var root = document.getElementById('tab-content');
     root.innerHTML = html;
+    bindSliderRealtime(root);
 
     root.querySelectorAll('[data-cfg-path]').forEach(function (inp) {
       var path = inp.dataset.cfgPath;
@@ -756,8 +758,34 @@
       return '<input type="color" ' + attrs + ' value="' + esc(val || '#ffffff') + '" />';
     }
     if (w === 'slider' && (s.type === 'number' || s.type === 'integer')) {
-      return '<input type="range" ' + attrs + ' min="' + (s.minimum !== undefined ? s.minimum : 0) + '" max="' + (s.maximum !== undefined ? s.maximum : 100) + '" step="' + (s['x-step'] || 0.05) + '" value="' + esc(val) + '" />' +
-        '<span style="min-width:34px;text-align:right;font-variant-numeric:tabular-nums">' + esc(val) + '</span>';
+      var minVal = s.minimum !== undefined ? s.minimum : 0;
+      var maxVal = s.maximum !== undefined ? s.maximum : 100;
+      var unit = s['x-unit'] || '';
+      var isLogCenter = s['x-scale'] === 'log-center' && minVal > 0 && maxVal > minVal;
+      if (isLogCenter) {
+        var centerVal = (s['x-center'] !== undefined && s['x-center'] > minVal && s['x-center'] < maxVal)
+          ? s['x-center']
+          : ((s.default !== undefined && s.default > minVal && s.default < maxVal) ? s.default : Math.sqrt(minVal * maxVal));
+        var pos = roundClean(valueToSliderPos(val, minVal, maxVal, centerVal), 4);
+        var dispVal = formatSliderValue(val, unit, true, 0.01);
+        return '<div class="slider-wrap">' +
+          '<div class="slider-track-col">' +
+            '<input type="range" ' + attrs + ' data-scale="log-center" data-min="' + esc(minVal) + '" data-max="' + esc(maxVal) + '" data-center="' + esc(centerVal) + '" data-unit="' + esc(unit) + '" min="-1" max="1" step="0.025" value="' + esc(pos) + '" />' +
+            '<div class="slider-ticks">' +
+              '<span>' + esc(minVal + unit) + '</span>' +
+              '<button type="button" class="slider-tick-center" title="' + tr('点击恢复基准速率', 'Click to reset to normal speed') + '">' + esc(centerVal.toFixed(1) + unit) + '</button>' +
+              '<span>' + esc(maxVal + unit) + '</span>' +
+            '</div>' +
+          '</div>' +
+          '<span class="slider-val">' + esc(dispVal) + '</span>' +
+        '</div>';
+      }
+      var stepVal = s['x-step'] || (s.type === 'integer' ? 1 : 0.05);
+      var dispLinear = formatSliderValue(val, unit, false, stepVal);
+      return '<div class="slider-wrap">' +
+        '<input type="range" ' + attrs + ' data-unit="' + esc(unit) + '" min="' + esc(minVal) + '" max="' + esc(maxVal) + '" step="' + esc(stepVal) + '" value="' + esc(val) + '" />' +
+        '<span class="slider-val">' + esc(dispLinear) + '</span>' +
+      '</div>';
     }
     if (s.type === 'integer' || s.type === 'number') {
       return '<input type="number" ' + attrs + ' min="' + (s.minimum !== undefined ? s.minimum : '') + '" max="' + (s.maximum !== undefined ? s.maximum : '') + '" step="' + (s['x-step'] || (s.type === 'integer' ? 1 : 0.1)) + '" value="' + esc(val) + '" style="width:96px" />';
@@ -765,9 +793,84 @@
     return '<input type="text" ' + attrs + ' value="' + esc(val || '') + '" style="width:180px" />';
   }
 
+  function roundClean(n, decimals) {
+    var p = Math.pow(10, decimals);
+    return Math.round(n * p) / p;
+  }
+
+  function stepDecimals(step) {
+    var s = String(step || 0.05);
+    var dot = s.indexOf('.');
+    return dot < 0 ? 0 : Math.min(4, s.length - dot - 1);
+  }
+
+  function valueToSliderPos(val, min, max, center) {
+    var v = Number(val);
+    if (!isFinite(v)) v = center;
+    v = Math.max(min, Math.min(max, v));
+    if (v === center) return 0;
+    if (v < center) {
+      if (min >= center || min <= 0) return 0;
+      return -Math.log(v / center) / Math.log(min / center);
+    }
+    if (max <= center) return 0;
+    return Math.log(v / center) / Math.log(max / center);
+  }
+
+  function sliderPosToValue(inp) {
+    if (inp.dataset.scale === 'log-center') {
+      var u = Number(inp.value);
+      var min = Number(inp.dataset.min);
+      var max = Number(inp.dataset.max);
+      var center = Number(inp.dataset.center);
+      if (!isFinite(u) || Math.abs(u) < 1e-6) return center;
+      var raw = u < 0
+        ? center * Math.pow(min / center, -u)
+        : center * Math.pow(max / center, u);
+      raw = Math.max(min, Math.min(max, raw));
+      return roundClean(raw, 2);
+    }
+    var n = Number(inp.value);
+    if (inp.dataset.stype === 'integer') return Math.round(n);
+    return roundClean(n, stepDecimals(inp.step));
+  }
+
+  function formatSliderValue(val, unit, isLogCenter, step) {
+    var text;
+    if (isLogCenter) {
+      text = Number(val).toFixed(2);
+    } else {
+      var dec = stepDecimals(step);
+      text = dec > 0 ? Number(val).toFixed(dec) : String(Math.round(Number(val)));
+    }
+    return unit ? (text + unit) : text;
+  }
+
+  function bindSliderRealtime(container) {
+    container.querySelectorAll('input[type="range"]').forEach(function (inp) {
+      var wrap = inp.closest('.slider-wrap');
+      if (!wrap) return;
+      var valEl = wrap.querySelector('.slider-val');
+      var unit = inp.dataset.unit || '';
+      var isLog = inp.dataset.scale === 'log-center';
+      inp.addEventListener('input', function () {
+        if (!valEl) return;
+        valEl.textContent = formatSliderValue(sliderPosToValue(inp), unit, isLog, inp.step);
+      });
+      var centerBtn = wrap.querySelector('.slider-tick-center');
+      if (centerBtn) {
+        centerBtn.addEventListener('click', function () {
+          inp.value = '0';
+          inp.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+      }
+    });
+  }
+
   function readControlValue(inp) {
     if (inp.type === 'checkbox') return inp.checked;
-    if (inp.type === 'number' || inp.type === 'range') {
+    if (inp.type === 'range') return sliderPosToValue(inp);
+    if (inp.type === 'number') {
       var n = Number(inp.value);
       return inp.dataset.stype === 'integer' ? Math.round(n) : n;
     }

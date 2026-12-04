@@ -81,7 +81,7 @@ enum SplashPaths {
         if let s = try? String(contentsOf: verFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
             return s
         }
-        return "3.0.2"
+        return "3.0.3"
     }
 }
 

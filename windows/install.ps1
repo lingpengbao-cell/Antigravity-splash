@@ -28,7 +28,7 @@ $ErrorActionPreference = 'Stop'
 
 $rootDir = Split-Path -Parent $PSScriptRoot
 $versionFile = Join-Path $rootDir 'VERSION'
-$sourceVersion = if (Test-Path $versionFile) { (Get-Content -Raw -Encoding UTF8 $versionFile).Trim() } else { '3.0.2' }
+$sourceVersion = if (Test-Path $versionFile) { (Get-Content -Raw -Encoding UTF8 $versionFile).Trim() } else { '3.0.3' }
 
 $dataDir = Join-Path $env:LOCALAPPDATA 'AntigravitySplash'
 $runtimeDir = Join-Path $dataDir 'app'
@@ -540,18 +540,45 @@ function Copy-ExeSafe([string]$src, [string]$dst) {
 function Deploy-Runtime {
   $srcExe = Join-Path $rootDir 'AntigravitySplash.exe'
   $srcMcpExe = Join-Path $rootDir 'AntigravitySplashMcp.exe'
-  if (-not (Test-Path $srcExe) -or -not (Test-Path $srcMcpExe)) {
-    Write-Host "未找到完整编译产物，正在调用 windows\build.ps1 编译..." -ForegroundColor Yellow
+  $needBuild = (-not (Test-Path $srcExe)) -or (-not (Test-Path $srcMcpExe))
+  if (-not $needBuild) {
+    $exeVer = (Get-Item $srcExe).VersionInfo.ProductVersion
+    $mcpVer = (Get-Item $srcMcpExe).VersionInfo.ProductVersion
+    if ($exeVer -ne $sourceVersion -or $mcpVer -ne $sourceVersion) {
+      Write-Host "检测到本地编译产物版本 ($exeVer / $mcpVer) 与当前版本 ($sourceVersion) 不一致，正在重新编译..." -ForegroundColor Yellow
+      $needBuild = $true
+    } else {
+      $latestCs = Get-ChildItem -Path (Join-Path $PSScriptRoot 'src') -Filter '*.cs' -Recurse -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+      $oldestExeTime = [Math]::Min((Get-Item $srcExe).LastWriteTimeUtc.Ticks, (Get-Item $srcMcpExe).LastWriteTimeUtc.Ticks)
+      if ($latestCs -and $latestCs.LastWriteTimeUtc.Ticks -gt $oldestExeTime) {
+        Write-Host "检测到 C# 源码有更新，正在重新编译..." -ForegroundColor Yellow
+        $needBuild = $true
+      }
+    }
+  }
+  if ($needBuild) {
     & (Join-Path $PSScriptRoot 'build.ps1') -OutExe $srcExe -OutMcpExe $srcMcpExe
   }
   if (-not (Test-Path $srcExe)) { throw "编译失败，找不到 $srcExe" }
   if (-not (Test-Path $srcMcpExe)) { throw "编译失败，找不到 $srcMcpExe" }
 
-  # 构建管理面板 HTML（若源码存在且尚未构建）
+  # 构建管理面板 HTML（若尚未构建或源码有更新）
   $buildUiScript = Join-Path $rootDir 'tools\build-ui.ps1'
   $srcUiHtml = Join-Path $rootDir 'ui\dist\manager.html'
-  if ((Test-Path $buildUiScript) -and -not (Test-Path $srcUiHtml)) {
-    & $buildUiScript
+  if (Test-Path $buildUiScript) {
+    $needUiBuild = -not (Test-Path $srcUiHtml)
+    if (-not $needUiBuild) {
+      $uiHtmlTime = (Get-Item $srcUiHtml).LastWriteTimeUtc.Ticks
+      $latestUi = Get-ChildItem -Path (Join-Path $rootDir 'ui\manager') -File -Recurse -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+      if ($latestUi -and $latestUi.LastWriteTimeUtc.Ticks -gt $uiHtmlTime) {
+        $needUiBuild = $true
+      }
+    }
+    if ($needUiBuild) {
+      & $buildUiScript -OutHtml $srcUiHtml
+    }
   }
 
   New-Item -ItemType Directory -Path $runtimeDir -Force | Out-Null

@@ -1,4 +1,4 @@
-# Antigravity 开机动画启动器 & 插件（v3.0.2）
+# Antigravity 开机动画启动器 & 插件（v3.0.3）
 
 面向 **Antigravity 2.0 桌面端** 的无损原生开机动画启动器与管理插件：完全不修改宿主 `app.asar`，抗客户端自动更新，支持 **Windows 10/11（x64）** 与 **macOS 12+（arm64 / x86_64）**。
 
@@ -39,7 +39,7 @@
 
 ```text
 Antigravity-splash/
-├── VERSION                          # 唯一版本号来源（当前 3.0.2）
+├── VERSION                          # 唯一版本号来源（当前 3.0.3）
 ├── CHANGELOG.md
 ├── README.md
 ├── config.schema.json               # v3 配置 JSON Schema（双端共用）

@@ -1,7 +1,7 @@
 {
   "name": "antigravity-splash",
   "displayName": "Antigravity Splash",
-  "version": "3.0.2",
+  "version": "3.0.3",
   "description": "Antigravity Splash v3: built-in MCP App management panel (side pane & full-page), multi-animation pack architecture (gemini-hello, pulse-dots, custom user packs), readiness-gated exit, matchApp window mode, theme adaptation, and AUMID taskbar integration.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

@@ -2,6 +2,21 @@
 
 All notable changes to `antigravity-splash` are documented in this file.
 
+## [3.0.3] - 2026-12-04
+
+### Fixed
+- **Real-Time Slider Readout in Manager Panel**:
+  - Bound immediate `input` event handlers for all `x-widget: "slider"` controls across both **Settings** and the **Animation Parameters Drawer** so displayed values update smoothly while dragging instead of remaining static until reload.
+  - Formatted slider readouts cleanly with tabular numerals and optional units (`x-unit`) while preventing floating-point artifacts.
+- **Windows Installer Stale Binary Detection**:
+  - Updated `windows/install.ps1` to automatically rebuild `AntigravitySplash.exe` / `AntigravitySplashMcp.exe` when existing local binaries have a mismatched `ProductVersion` or older timestamp than C# sources, and to rebuild `ui/dist/manager.html` when `ui/manager/*` files are newer.
+  - Updated fallback `appVersion` in `assets/runtime/runtime.js` to `3.0.3`.
+
+### Changed
+- **Center-Baseline Logarithmic Playback Speed Slider**:
+  - Added schema-driven `"x-scale": "log-center"` (`"x-center": 1.0`) support for `playback.playbackRate` (`0.25x` – `4.0x`).
+  - Placed the `1.00x` normal playback rate at the exact center (`50%`) of the slider track, giving equal fine-grained resolution to both slow-down (`0.25x` – `1.00x`) and speed-up (`1.00x` – `4.00x`) ranges, with `0.25x` / `1.0x` / `4.0x` ticks and one-click reset on the `1.0x` center tick.
+
 ## [3.0.2] - 2026-12-04
 
 ### Added

@@ -189,7 +189,7 @@
     var replayBtn = opts.replayBtn || document.getElementById('ag-browser-replay');
     var g = canvas.getContext('2d');
 
-    var appVersion = (typeof injected.version === 'string' && injected.version) ? injected.version : '3.0.0';
+    var appVersion = (typeof injected.version === 'string' && injected.version) ? injected.version : '3.0.3';
     var locale = (typeof injected.locale === 'string' && injected.locale) ? injected.locale : (navigator.language || 'zh-CN');
 
     var runtimeTimings = Object.assign({
