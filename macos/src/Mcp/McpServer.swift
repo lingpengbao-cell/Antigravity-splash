@@ -26,6 +26,20 @@ func toolResult(_ text: String, _ structured: [String: Any], isError: Bool = fal
     return r
 }
 
+func detectSystemReducedMotion() -> Bool {
+    if let ud = UserDefaults(suiteName: "com.apple.universalaccess") {
+        return ud.bool(forKey: "reduceMotion")
+    }
+    return false
+}
+
+func buildSystemInfo() -> [String: Any] {
+    return [
+        "platform": "macos",
+        "reducedMotion": detectSystemReducedMotion()
+    ]
+}
+
 func buildOverview() -> [String: Any] {
     let cfg = SplashConfig.loadOrBootstrap()
     let st = StateStore.load()
@@ -38,6 +52,7 @@ func buildOverview() -> [String: Any] {
     return [
         "enabled": cfg.enabled,
         "coldStartOnly": cfg.coldStartOnly,
+        "system": buildSystemInfo(),
         "versions": ["runtime": SplashPaths.appVersion, "plugin": SplashPaths.appVersion, "configSchema": cfg.configVersion],
         "animation": [
             "selection": cfg.animSelection,
@@ -45,7 +60,11 @@ func buildOverview() -> [String: Any] {
             "activeName": active?.name ?? cfg.animActive,
             "activeThumbnail": active.map { AnimationCatalog.readThumbnailDataUri($0) } ?? ""
         ],
-        "playback": ["playMode": cfg.playMode, "playbackRate": cfg.playbackRate],
+        "playback": [
+            "playMode": cfg.playMode,
+            "playbackRate": cfg.playbackRate,
+            "respectReducedMotion": cfg.respectReducedMotion
+        ],
         "theme": ["exitTheme": cfg.exitTheme, "lastResolvedTheme": st.lastResolvedTheme],
         "window": ["mode": cfg.windowMode],
         "lastRun": runs.last?.toDict() ?? NSNull(),
@@ -55,7 +74,7 @@ func buildOverview() -> [String: Any] {
             "dataDir": SplashPaths.dataDir.path,
             "animationsDir": SplashPaths.userAnimationsDir.path,
             "guidePath": SplashPaths.guideURL.path,
-            "uninstallCommand": "\"\(SplashPaths.resourceDir.path)/uninstall-macos.sh\""
+            "uninstallCommand": "\"\(SplashPaths.resourceDir.path)/uninstall-macos.sh\" --all"
         ]
     ]
 }
@@ -87,7 +106,8 @@ func handleToolsList() -> [String: Any] {
         mk("splash_preview", "预览动画", "在后台启动启动器预览动画", bothMeta),
         mk("splash_repair_shortcuts", "修复快捷方式", "macOS 不适用，返回 .app 安装状态", bothMeta),
         mk("splash_open_folder", "打开目录", "在 Finder 中打开目录", bothMeta),
-        mk("splash_export_diagnostics", "导出诊断包", "导出配置、状态、日志和系统信息 zip", bothMeta)
+        mk("splash_export_diagnostics", "导出诊断包", "导出配置、状态、日志和系统信息 zip", bothMeta),
+        mk("splash_uninstall", "一键卸载", "安全卸载开机动画启动器、后台监听代理与插件（需 confirm=true）", bothMeta)
     ]]
 }
 
@@ -128,7 +148,8 @@ func handleToolCall(_ params: [String: Any]) -> [String: Any] {
     case "splash_get_config":
         var data: [String: Any] = [
             "effective": SplashConfig.loadOrBootstrap().toDict(),
-            "defaults": SplashConfig().toDict()
+            "defaults": SplashConfig().toDict(),
+            "system": buildSystemInfo()
         ]
         if (args["includeSchema"] as? Bool) == true, let s = SplashConfig.loadSchema() { data["schema"] = s }
         return toolResult("已读取配置。", data)
@@ -236,6 +257,44 @@ func handleToolCall(_ params: [String: Any]) -> [String: Any] {
         task.arguments = ["-j", zipURL.path] + candidates
         try? task.run(); task.waitUntilExit()
         return toolResult("已导出诊断包：\(zipURL.path)", ["ok": true, "path": zipURL.path])
+    case "splash_uninstall":
+        guard (args["confirm"] as? Bool) == true else {
+            return toolResult("卸载需要传入 confirm=true 确认。", ["ok": false], isError: true)
+        }
+        let keepUserData = (args["keepUserData"] as? Bool) ?? false
+        let srcScript = SplashPaths.resourceDir.appendingPathComponent("uninstall-macos.sh")
+        let tmpScript = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("ag-splash-uninstall-\(ProcessInfo.processInfo.processIdentifier).sh")
+        let fm = FileManager.default
+        try? fm.removeItem(at: tmpScript)
+        if fm.fileExists(atPath: srcScript.path) {
+            try? fm.copyItem(at: srcScript, to: tmpScript)
+        } else {
+            let fallback = """
+            #!/usr/bin/env bash
+            set -e
+            launchctl bootout "gui/$(id -u)/local.antigravity.splash-agent" >/dev/null 2>&1 || true
+            rm -f "${HOME}/Library/LaunchAgents/local.antigravity.splash-agent.plist"
+            rm -rf "/Applications/AntigravitySplash.app" "${HOME}/Applications/AntigravitySplash.app"
+            rm -rf "${HOME}/.gemini/config/plugins/antigravity-splash"
+            if [ "${1:-}" != "--keep-config" ]; then
+              rm -rf "${HOME}/Library/Application Support/AntigravitySplash"
+            fi
+            """
+            try? fallback.write(to: tmpScript, atomically: true, encoding: .utf8)
+        }
+        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tmpScript.path)
+        let extraFlag = keepUserData ? "--all --keep-config" : "--all"
+        let cmd = "nohup /bin/bash -c 'sleep 1; /bin/bash \"\(tmpScript.path)\" \(extraFlag) >/dev/null 2>&1; rm -f \"\(tmpScript.path)\"' >/dev/null 2>&1 &"
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/bin/sh")
+        task.arguments = ["-c", cmd]
+        do {
+            try task.run()
+            return toolResult("已启动后台一键卸载，请稍候 2 秒后重启 Antigravity 完成清理。", ["ok": true, "keepUserData": keepUserData])
+        } catch {
+            return toolResult("启动卸载程序失败：\(error.localizedDescription)", ["ok": false], isError: true)
+        }
     default:
         return toolResult("未知工具：\(name)", [:], isError: true)
     }

@@ -12,7 +12,7 @@ struct SplashConfig {
     var coldStartOnly: Bool = true
 
     var windowsExePath: String = ""
-    var macAppPath: String = "/Applications/Antigravity.app"
+    var macAppPath: String = ""
     var macBundleId: String = ""
 
     var windowMode: String = "matchApp"
@@ -20,10 +20,10 @@ struct SplashConfig {
     var cornerRadius: String = "auto"
     var alignCorrection: Bool = true
 
-    var playMode: String = "auto"
+    var playMode: String = "full"
     var fullPlaysBeforeCompact: Int = 3
     var playbackRate: Double = 1.0
-    var respectReducedMotion: Bool = true
+    var respectReducedMotion: Bool = false
 
     var waitForApp: Bool = true
     var readySettleMs: Int = 250
@@ -105,7 +105,7 @@ struct SplashConfig {
             "enabled": (v1["enabled"] as? Bool) ?? true,
             "coldStartOnly": (v1["coldStartOnly"] as? Bool) ?? true,
             "app": ["windowsExePath": (v1["antigravityExePath"] as? String) ?? "", "macAppPath": (v1["antigravityAppPath"] as? String) ?? "", "macBundleId": ""],
-            "playback": ["playMode": "auto", "fullPlaysBeforeCompact": 3, "playbackRate": (v1["playbackRate"] as? Double) ?? 1.0, "respectReducedMotion": true],
+            "playback": ["playMode": "full", "fullPlaysBeforeCompact": 3, "playbackRate": (v1["playbackRate"] as? Double) ?? 1.0, "respectReducedMotion": false],
             "readiness": ["waitForApp": true, "readySettleMs": 250, "maxWaitForAppMs": 8000, "watchdogMs": (v1["maxDurationMs"] as? Int) ?? 15000]
         ]
         if let t = v1["timings"] as? [String: Any] {

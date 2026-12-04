@@ -1,15 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# macOS v2 一键卸载脚本（不改动原版 /Applications/Antigravity.app）
+# macOS v3 一键卸载脚本（不改动原版 /Applications/Antigravity.app）
 # 可选参数：
+#   --all              彻底卸载（包含 LaunchAgent、.app、Antigravity 插件与数据目录）
+#   --keep-config      配合 --all 使用：保留 splash-config.json 与 animations/，仅清理缓存与日志
 #   --remove-app-data  同时删除 ~/Library/Application Support/AntigravitySplash/
 #   --remove-plugin    同时删除 ~/.gemini/config/plugins/antigravity-splash/
 
 REMOVE_APP_DATA=false
 REMOVE_PLUGIN=false
+KEEP_CONFIG=false
 for arg in "$@"; do
   case "${arg}" in
+    --all)             REMOVE_APP_DATA=true; REMOVE_PLUGIN=true ;;
+    --keep-config)     KEEP_CONFIG=true ;;
     --remove-app-data) REMOVE_APP_DATA=true ;;
     --remove-plugin)   REMOVE_PLUGIN=true ;;
   esac
@@ -39,10 +44,15 @@ fi
 
 DATA_DIR="${HOME}/Library/Application Support/AntigravitySplash"
 if [ "${REMOVE_APP_DATA}" = true ] && [ -d "${DATA_DIR}" ]; then
-  rm -rf "${DATA_DIR}"
-  echo "已删除用户数据目录：${DATA_DIR}"
+  if [ "${KEEP_CONFIG}" = true ]; then
+    rm -rf "${DATA_DIR}/logs" "${DATA_DIR}/diagnostics" "${DATA_DIR}/state.json" "${DATA_DIR}/install-info.json"
+    echo "已清理缓存与日志，并保留个人配置与自定义动画：${DATA_DIR}"
+  else
+    rm -rf "${DATA_DIR}"
+    echo "已删除用户数据目录：${DATA_DIR}"
+  fi
 elif [ -d "${DATA_DIR}" ]; then
-  echo "提示：用户配置与日志保留在 ${DATA_DIR}（传 --remove-app-data 可一并清理）。"
+  echo "提示：用户配置与日志保留在 ${DATA_DIR}（传 --all 可一并清理）。"
 fi
 
 PLUGIN_DIR="${HOME}/.gemini/config/plugins/antigravity-splash"
@@ -50,7 +60,7 @@ if [ "${REMOVE_PLUGIN}" = true ] && [ -d "${PLUGIN_DIR}" ]; then
   rm -rf "${PLUGIN_DIR}"
   echo "已移除 Antigravity 插件：${PLUGIN_DIR}"
 elif [ -d "${PLUGIN_DIR}" ]; then
-  echo "提示：配套插件仍保留在 ${PLUGIN_DIR}（传 --remove-plugin 可一并移除）。"
+  echo "提示：配套插件仍保留在 ${PLUGIN_DIR}（传 --all 或 --remove-plugin 可一并移除）。"
 fi
 
 echo "卸载完成。原版 Antigravity.app 未受任何修改，可继续正常使用。"

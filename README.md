@@ -15,7 +15,7 @@
 
 ## 核心特性
 
-- **内置 MCP App 管理面板（v3）**：零外部运行时依赖的原生 stdio MCP 服务端（Windows C# / macOS Swift），提供 13 个工具与自包含交互式面板（`ui://antigravity-splash/manager.html`），支持在 Antigravity 侧边栏（`aux_pane`）与左侧导航全页（`global`）中直接切换动画、可视化调参、实时预览、查看冷启动耗时趋势与导出诊断包。
+- **内置 MCP App 管理面板（v3）**：零外部运行时依赖的原生 stdio MCP 服务端（Windows C# / macOS Swift），提供 14 个工具与自包含交互式面板（`ui://antigravity-splash/manager.html`），支持在 Antigravity 侧边栏（`aux_pane`）与左侧导航全页（`global`）中直接切换动画、可视化调参（常用设置分段按钮 + 条件显隐 + 高级设置折叠 + 系统「减少动态效果」实时联动）、实时预览、查看冷启动耗时趋势、导出诊断包以及**面板内一键卸载**。
 - **多动画包架构与内置动画库（`apiVersion = 1`）**：
   - 共享运行时（`assets/runtime/`）与动画包（`assets/animations/<id>/`）解耦，开箱内置 3 套动画：
     - `gemini-hello`（默认）：经典单线花体 Hello 书写，四边光轨汇入勾勒流光四芒星并穿入界面。
@@ -27,8 +27,9 @@
 - **跟随主窗口模式（`matchApp`，默认）**：按 `state.json` 自学习缓存 → Antigravity `window_state.json` / `storage.json` → 当前屏 80% 居中兜底三级定位，退场时正好露出 Antigravity 主窗口；Windows 11 与 macOS 自动圆角；偏差 > 8px 时自动缓动对齐校正。保留 `fullscreen` 全屏模式可选。
 - **浅色 / 深色主题适配**：自动探测 Antigravity 2.0 界面底色（`app_storage.json` / `settings.json`）与系统主题；浅色主题柔和穿入 `#FFFFFF`，深色主题穿入 `#1F1F1F`，无纯白强闪。
 - **多种播放模式与无障碍**：
-  - `auto`（默认）：每个动画前 3 次播放 `full`，第 4 次起自动切换 `compact`（跳过开场段）。
-  - `minimal`（~0.55s）：极简淡入淡出，系统开启「减少动态效果」时自动启用。
+  - `full`（默认）：每次冷启动均播放完整版开机动画。
+  - `compact`（精简）：跳过开场段，更快速进入主界面；`auto`（自动）可在前 3 次播放完整版后自动切换精简版。
+  - `minimal`（~0.55s）：极简淡入淡出。可在设置中手动开启「遵循系统“减少动态效果”」（默认关闭），开启后若检测到系统已开启减少动态效果，播放模式会自动联动锁定为极简模式。
   - 任意时刻点击窗口或按 `Esc` / `Space` 均可平滑跳过。
 - **安全资源加载与高性能原生淡出**：Windows 采用 WebView2 虚拟主机映射（兼容旧版自动回退 inline），macOS 采用 `WKURLSchemeHandler`（`agsplash://`）配合路径穿越防护；淡出由原生端 60Hz / `NSAnimationContext` 执行。
 - **外置配置 v3、Schema 校验与双端单图标体验**：用户配置统一存放在用户数据目录（不改动 macOS 原版 `.app` 签名），支持 `config.schema.json` 校验、跨进程写入锁与 v1/v2 配置自动迁移备份；Windows 端自动采集并写入 AUMID 防止任务栏双图标，macOS 端通过轻量级用户 `LaunchAgent`（`AntigravitySplashAgent`）无感监听原版 `Antigravity.app` 冷启动，彻底实现程序坞全程单图标与全入口触发。
@@ -42,8 +43,11 @@ Antigravity-splash/
 ├── VERSION                          # 唯一版本号来源（当前 3.0.3）
 ├── CHANGELOG.md
 ├── README.md
+├── 一键安装.bat / 一键卸载.bat       # Windows 零终端双击安装/卸载入口（支持优雅重启与任务栏图标还原）
+├── 一键安装.command / 一键卸载.command # macOS 零终端双击安装/卸载入口（预编译免 Xcode CLT + 优雅重启）
 ├── config.schema.json               # v3 配置 JSON Schema（双端共用）
 ├── splash-config.default.json       # 只读默认配置模板
+├── .github/workflows/release.yml    # GitHub Actions 双端预编译自动发布工作流
 ├── assets/
 │   ├── runtime/                     # 双端共用运行时（host.html, dev.html, runtime.js, lib.js, runtime.css）
 │   └── animations/
@@ -60,12 +64,12 @@ Antigravity-splash/
 │   ├── src/{Launcher,Mcp,Shared}/   # 模块化 C# + WebView2 COM 源码（零外部依赖）
 │   ├── build.ps1                    # 使用系统内置 csc.exe 编译启动器与 MCP 服务
 │   ├── install.ps1                  # 部署运行时、写入 AUMID 快捷方式、部署插件，支持 -Status/-Repair
-│   └── uninstall.ps1                # 逐字节还原原版快捷方式（可选 -RemoveAppData / -RemovePlugin）
+│   └── uninstall.ps1                # 无损还原桌面/开始菜单/任务栏固定快捷方式（支持 -RemoveAll / -KeepUserConfig）
 ├── macos/
 │   ├── src/{Agent,Launcher,Mcp,Shared}/ # 原生 Swift + AppKit + WKWebView 源码（含单图标冷启动监听代理）
-│   ├── build-macos.sh               # 构建管理面板、编译三原生二进制并 Ad-hoc 签名
-│   ├── install-macos.sh             # 自动迁移旧配置、安装 .app、注册 LaunchAgent、迁移 Dock 固定项并部署插件
-│   ├── uninstall-macos.sh           # 卸载 LaunchAgent 并移除 .app（可选 --remove-app-data / --remove-plugin）
+│   ├── build-macos.sh               # 构建管理面板、编译三原生二进制并 Ad-hoc 签名（支持 --universal）
+│   ├── install-macos.sh             # 预编译优先免编译安装 .app、注册 LaunchAgent、迁移 Dock 固定项并部署插件
+│   ├── uninstall-macos.sh           # 卸载 LaunchAgent 并移除 .app（支持 --all / --keep-config）
 │   └── MACOS-HANDOVER-TEST.md       # macOS 实机验收测试清单
 ├── plugin/                          # Antigravity 原生插件（v3 Skill + MCP 配置模板）
 │   ├── plugin.json
@@ -81,7 +85,21 @@ Antigravity-splash/
 
 ---
 
-## Windows 快速开始
+## 一键安装与卸载（普通用户推荐，零终端命令）
+
+从 GitHub Release 下载对应系统的预编译压缩包并解压：
+- **Windows**：
+  - **安装 / 升级**：双击 `一键安装.bat` 即可完成安装；若检测到 Antigravity 正在运行，末尾会询问是否**优雅重启**以立即加载最新版本（未运行时则询问是否立即启动体验开机动画）。
+  - **卸载**：双击 `一键卸载.bat`，或在 Antigravity 侧边栏「开机动画 → 维护」页直接点击**一键卸载**（可选保留个人配置与自定义动画）。卸载时会自动扫描并还原**桌面、开始菜单与任务栏固定快捷方式**，确保原版入口不失效。
+- **macOS**：
+  - **安装 / 升级**：双击 `一键安装.command` 即可直接安装预编译的 Universal Binary（`arm64 + x86_64`，**无需安装 Xcode 命令行工具**），安装末尾同样支持智能检测并询问优雅重启或直接启动 Antigravity。
+  - **卸载**：双击 `一键卸载.command`，或在管理面板「维护」页直接点击**一键卸载**（可选保留个人配置与自定义动画），彻底清理后台监听代理、启动器与插件，不改动原版 `Antigravity.app`。
+
+> 升级后若选择暂不重启 Antigravity，也可在 Antigravity 的 MCP Servers 设置中重启 `antigravity-splash_splash` 服务，或下次重启软件后自动加载新版本。
+
+---
+
+## Windows 命令行快速开始（开发者）
 
 1. **安装部署**（自动编译启动器与 MCP 服务、部署到 `%LOCALAPPDATA%\AntigravitySplash\app\`、无损备份并更新桌面/开始菜单快捷方式与 AUMID、同步插件）：
    ```powershell
@@ -102,16 +120,16 @@ Antigravity-splash/
    & $exe --preview --mode compact --theme dark --simulate-ready-ms 5000 --debug
    & $exe --dev --animation gemini-hello
    ```
-4. **无损卸载**（逐字节还原原版快捷方式）：
+4. **无损卸载**（逐字节还原桌面/开始菜单快捷方式，并自动扫描还原任务栏固定图标）：
    ```powershell
    .\windows\uninstall.ps1
-   # 如需同时清除配置、日志、运行时或插件：
-   .\windows\uninstall.ps1 -RemoveAppData -RemovePlugin
+   # 一键彻底卸载（可配合 -KeepUserConfig 保留配置与自定义动画）：
+   .\windows\uninstall.ps1 -RemoveAll -KeepUserConfig
    ```
 
 ---
 
-## macOS 快速开始
+## macOS 命令行快速开始（开发者）
 
 1. **一键编译与安装**（需要 Xcode Command Line Tools：`xcode-select --install`；自动构建管理面板、编译 `AntigravitySplash` / `AntigravitySplashMcp` / `AntigravitySplashAgent`、Ad-hoc 签名、注册用户级 `LaunchAgent` 并部署插件）：
    ```bash
@@ -127,7 +145,7 @@ Antigravity-splash/
    "$BIN" --preview --debug
    "$BIN" --preview --animation antigravity --mode full --debug
    "$BIN" --dev --animation gemini-hello
-   ./macos/uninstall-macos.sh [--remove-app-data] [--remove-plugin]
+   ./macos/uninstall-macos.sh --all [--keep-config]
    ```
 
 ---

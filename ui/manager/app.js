@@ -57,6 +57,55 @@
     return val['en'] || val['zh-CN'] || Object.values(val)[0] || '';
   }
 
+  function labelPlayMode(m) {
+    var map = {
+      full: tr('完整', 'Full'),
+      compact: tr('精简', 'Compact'),
+      minimal: tr('极简', 'Minimal'),
+      auto: tr('自动', 'Auto')
+    };
+    return map[m] || m || '-';
+  }
+
+  function labelExitTheme(t) {
+    var map = {
+      auto: tr('自动探测', 'Auto'),
+      light: tr('浅色', 'Light'),
+      dark: tr('深色', 'Dark')
+    };
+    return map[t] || t || '-';
+  }
+
+  function labelWindowMode(w) {
+    var map = {
+      matchApp: tr('跟随应用窗口', 'Match app window'),
+      fullscreen: tr('全屏', 'Fullscreen')
+    };
+    return map[w] || w || '-';
+  }
+
+  function isMacSystem(obj) {
+    if (obj && obj.system && obj.system.platform) return obj.system.platform === 'macos';
+    if (obj && obj.shortcuts && obj.shortcuts.available === false && obj.shortcuts.macAppInstalled !== undefined) return true;
+    return false;
+  }
+
+  function evalShowWhen(showWhen, eff) {
+    if (!showWhen || typeof showWhen !== 'object') return true;
+    var keys = Object.keys(showWhen);
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      var expected = showWhen[k];
+      var actual = getByPath(eff, k);
+      if (Array.isArray(expected)) {
+        if (expected.indexOf(actual) < 0) return false;
+      } else if (actual !== expected) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   var toastTimer = null;
   function showToast(msg, isErr) {
     var el = document.getElementById('toast');
@@ -157,6 +206,7 @@
 
     var lr = ov.lastRun;
     var sc = ov.shortcuts || {};
+    var isMac = isMacSystem(ov);
     var scList = Array.isArray(sc.shortcuts) ? sc.shortcuts : [];
     var hasOverwritten = scList.some(function (s) { return s.status === 'overwritten'; });
     var allMissing = scList.length > 0 && scList.every(function (s) { return s.status === 'missing'; });
@@ -166,6 +216,14 @@
 
     var v = ov.versions || {};
     var verMismatch = (v.runtime && v.plugin && v.runtime !== v.plugin);
+    var sysReduced = Boolean(ov.system && ov.system.reducedMotion);
+    var rmOverride = Boolean(ov.playback && ov.playback.respectReducedMotion && sysReduced);
+    var playModeDisplay = rmOverride
+      ? (labelPlayMode('minimal') + ' <span class="badge warn">' + tr('系统动态减弱', 'Reduced motion') + '</span>')
+      : (esc(labelPlayMode(ov.playback && ov.playback.playMode)) + ' (' + esc(ov.playback && ov.playback.playbackRate) + 'x)');
+    var themeMode = ov.theme && ov.theme.exitTheme;
+    var resolvedTheme = ov.theme && ov.theme.lastResolvedTheme;
+    var themeDisplay = labelExitTheme(themeMode) + (themeMode === 'auto' && resolvedTheme ? (' · ' + labelExitTheme(resolvedTheme)) : '');
 
     var html = '<div class="grid-2">';
 
@@ -178,9 +236,9 @@
       (ov.animation && ov.animation.activeThumbnail ? '<img src="' + esc(ov.animation.activeThumbnail) + '" style="width:36px;height:22px;border-radius:4px;object-fit:cover;background:#000" />' : '') +
       esc(locText(ov.animation && ov.animation.activeName) || (ov.animation && ov.animation.active) || 'gemini-hello') +
       ' →</a></span></div>' +
-      '<div class="kv-row"><span class="kv-k">' + tr('播放模式', 'Play mode') + '</span><span class="kv-v">' + esc(ov.playback && ov.playback.playMode) + ' (' + esc(ov.playback && ov.playback.playbackRate) + 'x)</span></div>' +
-      '<div class="kv-row"><span class="kv-k">' + tr('退场主题', 'Theme') + '</span><span class="kv-v">' + esc(ov.theme && ov.theme.exitTheme) + '</span></div>' +
-      '<div class="kv-row"><span class="kv-k">' + tr('窗口模式', 'Window') + '</span><span class="kv-v">' + esc(ov.window && ov.window.mode) + '</span></div>' +
+      '<div class="kv-row"><span class="kv-k">' + tr('播放模式', 'Play mode') + '</span><span class="kv-v">' + playModeDisplay + '</span></div>' +
+      '<div class="kv-row"><span class="kv-k">' + tr('退场主题', 'Theme') + '</span><span class="kv-v">' + esc(themeDisplay) + '</span></div>' +
+      '<div class="kv-row"><span class="kv-k">' + tr('窗口模式', 'Window') + '</span><span class="kv-v">' + esc(labelWindowMode(ov.window && ov.window.mode)) + '</span></div>' +
       '</div>';
 
     // Last Run Card
@@ -191,22 +249,32 @@
     } else {
       html += '<div class="kv-row"><span class="kv-k">' + tr('时间', 'Time') + '</span><span class="kv-v">' + esc(formatTime(lr.ts)) + '</span></div>' +
         '<div class="kv-row"><span class="kv-k">' + tr('实际播放动画', 'Animation') + '</span><span class="kv-v">' + esc(lr.animationId) + (lr.fallback ? ' (' + esc(lr.fallbackReason) + ')' : '') + '</span></div>' +
-        '<div class="kv-row"><span class="kv-k">appReadyMs</span><span class="kv-v">' + (lr.appReadyMs >= 0 ? lr.appReadyMs + ' ms' : '-') + '</span></div>' +
+        '<div class="kv-row"><span class="kv-k">' + tr('应用就绪耗时', 'App ready') + '</span><span class="kv-v">' + (lr.appReadyMs >= 0 ? lr.appReadyMs + ' ms' : '-') + '</span></div>' +
         '<div class="kv-row"><span class="kv-k">' + tr('总时长', 'Duration') + '</span><span class="kv-v">' + esc(lr.durationMs) + ' ms</span></div>' +
         '<div class="kv-row"><span class="kv-k">' + tr('退出原因', 'Exit reason') + '</span><span class="kv-v"><span class="badge subtle">' + esc(lr.exitReason) + '</span></span></div>';
     }
     html += '</div>';
 
-    // Shortcuts Card
-    html += '<div class="card"><div class="card-title"><span>' + tr('快捷方式', 'Shortcuts') + '</span>' + scBadge + '</div>';
-    scList.forEach(function (s) {
-      var b = s.status === 'ok' ? 'ok' : (s.status === 'overwritten' ? 'warn' : 'err');
-      html += '<div class="kv-row"><span class="kv-k">' + esc(s.name) + '</span><span class="kv-v"><span class="badge ' + b + '">' + esc(s.status) + '</span></span></div>';
-    });
-    if (hasOverwritten) {
-      html += '<div style="margin-top:8px"><button id="ov-repair-btn" class="btn btn-primary btn-sm">' + tr('修复快捷方式', 'Repair shortcuts') + '</button></div>';
+    // Platform Integration Card (macOS LaunchAgent vs Windows Shortcuts)
+    if (isMac) {
+      var macOk = Boolean(sc.macAppInstalled && sc.macAgentInstalled);
+      html += '<div class="card"><div class="card-title"><span>' + tr('冷启动监听代理', 'Cold-Start Agent') + '</span>' +
+        '<span class="badge ' + (macOk ? 'ok' : 'warn') + '">' + (macOk ? tr('正常', 'OK') : tr('需检查', 'Check')) + '</span></div>' +
+        '<div class="kv-row"><span class="kv-k">' + tr('原生启动器 (.app)', 'Native launcher (.app)') + '</span><span class="kv-v"><span class="badge ' + (sc.macAppInstalled ? 'ok' : 'err') + '">' + (sc.macAppInstalled ? tr('已安装', 'Installed') : tr('未找到', 'Missing')) + '</span></span></div>' +
+        '<div class="kv-row"><span class="kv-k">' + tr('后台监听 (LaunchAgent)', 'Background agent') + '</span><span class="kv-v"><span class="badge ' + (sc.macAgentInstalled ? 'ok' : 'warn') + '">' + (sc.macAgentInstalled ? tr('已启用', 'Enabled') : tr('未启用', 'Disabled')) + '</span></span></div>' +
+        (!macOk ? '<div style="margin-top:8px"><button id="ov-repair-btn" class="btn btn-primary btn-sm">' + tr('重载监听代理', 'Reload agent') + '</button></div>' : '') +
+        '</div>';
+    } else {
+      html += '<div class="card"><div class="card-title"><span>' + tr('快捷方式', 'Shortcuts') + '</span>' + scBadge + '</div>';
+      scList.forEach(function (s) {
+        var b = s.status === 'ok' ? 'ok' : (s.status === 'overwritten' ? 'warn' : 'err');
+        html += '<div class="kv-row"><span class="kv-k">' + esc(s.name) + '</span><span class="kv-v"><span class="badge ' + b + '">' + esc(s.status) + '</span></span></div>';
+      });
+      if (hasOverwritten) {
+        html += '<div style="margin-top:8px"><button id="ov-repair-btn" class="btn btn-primary btn-sm">' + tr('修复快捷方式', 'Repair shortcuts') + '</button></div>';
+      }
+      html += '</div>';
     }
-    html += '</div>';
 
     // Versions Card
     html += '<div class="card"><div class="card-title"><span>' + tr('组件版本', 'Versions') + '</span>' +
@@ -603,20 +671,21 @@
   }
 
   // ==================== 4. Settings (Schema-driven) ====================
-  function renderSettings() {
+  function renderSettings(keepAdvOpen) {
     var cd = state.configData;
     if (!cd || !cd.schema) return;
     var eff = cd.effective || {};
     var defs = cd.defaults || {};
     var schema = cd.schema;
+    var sys = cd.system || {};
+    var sysReducedMotion = Boolean(sys.reducedMotion);
+    var rmOverrideActive = Boolean(getByPath(eff, 'playback.respectReducedMotion') && sysReducedMotion);
 
     var groups = {
-      basic: { title: tr('基本', 'Basic'), fields: [] },
-      playback: { title: tr('播放', 'Playback'), fields: [] },
-      window: { title: tr('窗口', 'Window'), fields: [] },
-      readiness: { title: tr('等待与就绪', 'Readiness'), fields: [] },
-      theme: { title: tr('主题', 'Theme'), fields: [] },
-      advanced: { title: tr('高级', 'Advanced'), fields: [] }
+      basic: { title: tr('基础', 'Basic'), fields: [] },
+      playback: { title: tr('播放体验', 'Playback'), fields: [] },
+      appearance: { title: tr('外观与窗口', 'Appearance & Window'), fields: [] },
+      advanced: { title: tr('高级设置', 'Advanced Settings'), fields: [] }
     };
 
     function collectFields(props, prefix) {
@@ -628,59 +697,118 @@
           collectFields(s.properties, path);
         } else {
           var g = s['x-group'] || (s['x-advanced'] ? 'advanced' : 'basic');
+          if (g === 'window' || g === 'theme') g = 'appearance';
+          if (g === 'readiness') g = 'advanced';
           if (!groups[g]) g = 'advanced';
-          groups[g].fields.push({ path: path, schema: s, order: s['x-order'] || 99 });
+          var subGroup = s['x-subGroup'] || (path.indexOf('.') > 0 ? path.split('.')[0] : 'other');
+          groups[g].fields.push({ path: path, schema: s, order: s['x-order'] || 99, subGroup: subGroup });
         }
       });
     }
     collectFields(schema.properties, '');
 
-    var html = '';
-    ['basic', 'playback', 'window', 'readiness', 'theme'].forEach(function (gk) {
+    function isFieldVisible(f) {
+      if (f.path === 'playback.fullPlaysBeforeCompact' && rmOverrideActive) return false;
+      return evalShowWhen(f.schema['x-showWhen'], eff);
+    }
+
+    var html = '<div class="toolbar">' +
+      '<span class="settings-hint">' + tr('所有修改自动保存，下次冷启动生效', 'Changes auto-save for the next cold start') + '</span>' +
+      '<div class="toolbar-group">' +
+      '<button id="btn-save-preview" class="btn btn-primary btn-sm">' + tr('立即预览当前效果', 'Preview now') + '</button>' +
+      '</div></div>';
+
+    ['basic', 'playback', 'appearance'].forEach(function (gk) {
       var grp = groups[gk];
-      if (grp.fields.length === 0) return;
-      grp.fields.sort(function (a, b) { return a.order - b.order; });
+      var visibleFields = grp.fields.filter(isFieldVisible);
+      if (visibleFields.length === 0) return;
+      visibleFields.sort(function (a, b) { return a.order - b.order; });
       html += '<div class="field-group"><div class="field-group-title">' + esc(grp.title) + '</div>' +
-        grp.fields.map(function (f) { return renderConfigField(f, eff, defs); }).join('') + '</div>';
+        visibleFields.map(function (f) { return renderConfigField(f, eff, defs, sysReducedMotion, rmOverrideActive); }).join('') + '</div>';
     });
 
-    if (groups.advanced.fields.length > 0) {
-      groups.advanced.fields.sort(function (a, b) { return a.order - b.order; });
-      html += '<details class="adv-details"><summary>' + esc(groups.advanced.title) + ' (' + groups.advanced.fields.length + ')</summary><div style="margin-top:8px">' +
-        groups.advanced.fields.map(function (f) { return renderConfigField(f, eff, defs); }).join('') + '</div></details>';
+    var advVisible = groups.advanced.fields.filter(isFieldVisible);
+    if (advVisible.length > 0) {
+      var subOrder = ['window', 'readiness', 'theme', 'runtimeTimings', 'app', 'stats', 'debug', 'other'];
+      var subTitles = {
+        window: tr('窗口微调', 'Window Tuning'),
+        readiness: tr('等待与就绪', 'Readiness & Wait'),
+        theme: tr('退场光晕颜色', 'Exit Bloom Colors'),
+        runtimeTimings: tr('公共时长', 'Runtime Timings'),
+        app: tr('应用路径覆盖', 'Application Paths'),
+        stats: tr('统计保留', 'Statistics'),
+        debug: tr('调试选项', 'Debug'),
+        other: tr('其他', 'Other')
+      };
+      var subBuckets = {};
+      advVisible.forEach(function (f) {
+        var sk = subOrder.indexOf(f.subGroup) >= 0 ? f.subGroup : 'other';
+        if (!subBuckets[sk]) subBuckets[sk] = [];
+        subBuckets[sk].push(f);
+      });
+      var advInner = '';
+      subOrder.forEach(function (sk) {
+        var list = subBuckets[sk];
+        if (!list || list.length === 0) return;
+        list.sort(function (a, b) { return a.order - b.order; });
+        advInner += '<div class="adv-sub-title">' + esc(subTitles[sk] || sk) + '</div>' +
+          list.map(function (f) { return renderConfigField(f, eff, defs, sysReducedMotion, rmOverrideActive); }).join('');
+      });
+      html += '<details class="adv-details"' + (keepAdvOpen ? ' open' : '') + '><summary>' +
+        esc(groups.advanced.title) + ' (' + advVisible.length + ')' +
+        '</summary><div style="margin-top:6px">' + advInner + '</div></details>';
     }
 
     html += '<div class="toolbar" style="margin-top:16px">' +
-      '<button id="btn-save-preview" class="btn btn-primary btn-sm">' + tr('保存并预览', 'Save & Preview') + '</button>' +
+      '<span class="settings-hint">' + tr('如配置混乱，可随时一键还原', 'Restore all settings to factory defaults anytime') + '</span>' +
       '<button id="btn-reset-all" class="btn btn-danger btn-sm">' + tr('全部恢复默认', 'Reset all to defaults') + '</button></div>';
 
     var root = document.getElementById('tab-content');
     root.innerHTML = html;
     bindSliderRealtime(root);
 
+    function saveField(path, val, shouldRerender) {
+      var patch = buildPatchFromPath(path, val);
+      var advEl = root.querySelector('details.adv-details');
+      var advOpen = Boolean(advEl && advEl.open);
+      callTool('splash_update_config', { patch: patch }).then(function (r) {
+        var sc = r.structuredContent || {};
+        if (sc.ok) {
+          state.configData.effective = sc.config;
+          delete state.fieldErrors[path];
+          if (shouldRerender) {
+            renderSettings(advOpen);
+          } else {
+            var errEl = root.querySelector('[data-err-for="' + path + '"]');
+            if (errEl) errEl.textContent = '';
+          }
+          showToast(tr('已保存，下次冷启动生效', 'Saved for next cold start'));
+        } else {
+          var msg = (sc.errors && sc.errors[0] && sc.errors[0].message) || tr('校验失败', 'Validation failed');
+          state.fieldErrors[path] = msg;
+          var errEl2 = root.querySelector('[data-err-for="' + path + '"]');
+          if (errEl2) errEl2.textContent = msg;
+          showToast(msg, true);
+        }
+      });
+    }
+
     root.querySelectorAll('[data-cfg-path]').forEach(function (inp) {
       var path = inp.dataset.cfgPath;
-      var sType = inp.dataset.stype;
+      if (inp.dataset.segControl === '1') {
+        inp.querySelectorAll('.seg-btn').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            if (btn.disabled) return;
+            var val = btn.dataset.segVal;
+            saveField(path, val, true);
+          });
+        });
+        return;
+      }
       var isImmediate = (inp.type === 'checkbox' || inp.tagName === 'SELECT');
       var handler = function () {
         var val = readControlValue(inp);
-        var patch = buildPatchFromPath(path, val);
-        callTool('splash_update_config', { patch: patch }).then(function (r) {
-          var sc = r.structuredContent || {};
-          if (sc.ok) {
-            state.configData.effective = sc.config;
-            delete state.fieldErrors[path];
-            var errEl = root.querySelector('[data-err-for="' + path + '"]');
-            if (errEl) errEl.textContent = '';
-            showToast(tr('已保存，下次冷启动生效', 'Saved for next cold start'));
-          } else {
-            var msg = (sc.errors && sc.errors[0] && sc.errors[0].message) || tr('校验失败', 'Validation failed');
-            state.fieldErrors[path] = msg;
-            var errEl2 = root.querySelector('[data-err-for="' + path + '"]');
-            if (errEl2) errEl2.textContent = msg;
-            showToast(msg, true);
-          }
-        });
+        saveField(path, val, isImmediate);
       };
       if (isImmediate) inp.addEventListener('change', handler);
       else inp.addEventListener('input', debounce(handler, 400));
@@ -690,9 +818,13 @@
       btn.addEventListener('click', function () {
         var path = btn.dataset.resetPath;
         var defVal = getByPath(defs, path);
-        callTool('splash_update_config', { patch: buildPatchFromPath(path, defVal) }).then(function () {
+        var advEl = root.querySelector('details.adv-details');
+        var advOpen = Boolean(advEl && advEl.open);
+        callTool('splash_update_config', { patch: buildPatchFromPath(path, defVal) }).then(function (r) {
+          var sc = r.structuredContent || {};
+          if (sc.ok && sc.config) state.configData.effective = sc.config;
           showToast(tr('已恢复默认值', 'Reset to default'));
-          loadCurrentTab();
+          renderSettings(advOpen);
         });
       });
     });
@@ -720,36 +852,66 @@
     });
   }
 
-  function renderConfigField(f, eff, defs) {
+  function renderConfigField(f, eff, defs, sysReducedMotion, rmOverrideActive) {
     var s = f.schema;
-    var val = getByPath(eff, f.path);
-    if (val === undefined) val = s.default;
+    var savedVal = getByPath(eff, f.path);
+    if (savedVal === undefined) savedVal = s.default;
     var defVal = getByPath(defs, f.path);
-    var modified = JSON.stringify(val) !== JSON.stringify(defVal);
+    var modified = JSON.stringify(savedVal) !== JSON.stringify(defVal);
     var err = state.fieldErrors[f.path] || '';
+
+    var isLockedPlayMode = (f.path === 'playback.playMode' && rmOverrideActive);
+    var displayVal = isLockedPlayMode ? 'minimal' : savedVal;
+
+    var extraBadge = '';
+    if (f.path === 'playback.respectReducedMotion') {
+      extraBadge = sysReducedMotion
+        ? ' <span class="badge warn">' + tr('系统当前：已开启', 'OS: Enabled') + '</span>'
+        : ' <span class="badge subtle">' + tr('系统当前：未开启', 'OS: Off') + '</span>';
+    }
+
+    var linkageBanner = '';
+    if (isLockedPlayMode) {
+      linkageBanner = '<div class="info-banner warn">' +
+        tr(
+          '已检测到系统开启“减少动态效果”，当前自动以「极简」模式播放；关闭下方“遵循系统减少动态效果”开关或系统设置后，将自动恢复原模式（' + labelPlayMode(savedVal) + '）。',
+          'OS Reduced Motion is active, so Minimal mode is applied automatically. Turning off the toggle below or OS Reduced Motion will restore your saved mode (' + labelPlayMode(savedVal) + ').'
+        ) + '</div>';
+    }
 
     return '<div class="field-row">' +
       '<div class="field-top">' +
       '<span class="field-label">' + (modified ? '<span class="mod-dot" title="' + tr('已修改', 'Modified') + '"></span>' : '') +
       esc(locText(s['x-title']) || f.path) +
-      (s['x-unit'] ? ' <span style="color:var(--fg-3)">(' + esc(s['x-unit']) + ')</span>' : '') + '</span>' +
+      (s['x-unit'] ? ' <span style="color:var(--fg-3)">(' + esc(s['x-unit']) + ')</span>' : '') +
+      extraBadge + '</span>' +
       '<div style="display:flex;align-items:center;gap:6px">' +
-      buildControlHtml(s, val, 'data-cfg-path="' + esc(f.path) + '" data-stype="' + esc(s.type) + '"') +
-      (modified ? '<button class="btn btn-ghost btn-sm field-reset-btn" data-reset-path="' + esc(f.path) + '" title="' + tr('恢复默认', 'Reset') + '">↺</button>' : '') +
+      buildControlHtml(s, displayVal, 'data-cfg-path="' + esc(f.path) + '" data-stype="' + esc(s.type) + '"', isLockedPlayMode) +
+      (modified && !isLockedPlayMode ? '<button class="btn btn-ghost btn-sm field-reset-btn" data-reset-path="' + esc(f.path) + '" title="' + tr('恢复默认', 'Reset') + '">↺</button>' : '') +
       '</div></div>' +
+      linkageBanner +
       (s['x-description'] ? '<div class="field-desc">' + esc(locText(s['x-description'])) + '</div>' : '') +
       '<div class="field-err" data-err-for="' + esc(f.path) + '">' + esc(err) + '</div>' +
       '</div>';
   }
 
-  function buildControlHtml(s, val, attrs) {
+  function buildControlHtml(s, val, attrs, isDisabled) {
     var w = s['x-widget'] || '';
     if (s.type === 'boolean' || w === 'toggle') {
-      return '<label class="switch"><input type="checkbox" ' + attrs + (val ? ' checked' : '') + ' /><span class="switch-slider"></span></label>';
+      return '<label class="switch"><input type="checkbox" ' + attrs + (val ? ' checked' : '') + (isDisabled ? ' disabled' : '') + ' /><span class="switch-slider"></span></label>';
+    }
+    if (Array.isArray(s.enum) && w === 'segmented') {
+      var segLabels = s['x-enumLabels'] || {};
+      return '<div class="segmented' + (isDisabled ? ' locked' : '') + '" data-seg-control="1" ' + attrs + '>' +
+        s.enum.map(function (ev) {
+          var lbl = segLabels[ev] ? locText(segLabels[ev]) : ev;
+          var active = String(val) === String(ev);
+          return '<button type="button" class="seg-btn' + (active ? ' active' : '') + '" data-seg-val="' + esc(ev) + '"' + (isDisabled ? ' disabled' : '') + '>' + esc(lbl) + '</button>';
+        }).join('') + '</div>';
     }
     if (Array.isArray(s.enum)) {
       var labels = s['x-enumLabels'] || {};
-      return '<select ' + attrs + '>' + s.enum.map(function (ev) {
+      return '<select ' + attrs + (isDisabled ? ' disabled' : '') + '>' + s.enum.map(function (ev) {
         var lbl = labels[ev] ? locText(labels[ev]) : ev;
         return '<option value="' + esc(ev) + '"' + (String(val) === String(ev) ? ' selected' : '') + '>' + esc(lbl) + '</option>';
       }).join('') + '</select>';
@@ -881,17 +1043,27 @@
   function renderMaintenance() {
     var ov = state.overview || {};
     var sc = ov.shortcuts || {};
+    var isMac = isMacSystem(ov);
     var scList = Array.isArray(sc.shortcuts) ? sc.shortcuts : [];
-    var uninstallCmd = (ov.paths && ov.paths.uninstallCommand) || 'powershell -NoProfile -ExecutionPolicy Bypass -File "%LOCALAPPDATA%\\AntigravitySplash\\app\\tools\\uninstall.ps1"';
+    var uninstallCmd = (ov.paths && ov.paths.uninstallCommand) || 'powershell -NoProfile -ExecutionPolicy Bypass -File "%LOCALAPPDATA%\\AntigravitySplash\\app\\tools\\uninstall.ps1" -RemoveAll';
 
-    var html = '<div class="card"><div class="card-title"><span>' + tr('快捷方式状态', 'Shortcuts') + '</span>' +
-      '<button id="mt-repair" class="btn btn-primary btn-sm">' + tr('修复快捷方式', 'Repair') + '</button></div>' +
-      '<div class="table-scroll"><table class="data-table"><thead><tr><th>' + tr('位置', 'Location') + '</th><th>' + tr('状态', 'Status') + '</th><th>AUMID</th></tr></thead><tbody>';
-    scList.forEach(function (s) {
-      var b = s.status === 'ok' ? 'ok' : (s.status === 'overwritten' ? 'warn' : 'err');
-      html += '<tr><td>' + esc(s.name) + '</td><td><span class="badge ' + b + '">' + esc(s.status) + '</span></td><td>' + (s.aumidOk ? '✓' : esc(s.aumid || '-')) + '</td></tr>';
-    });
-    html += '</tbody></table></div></div>';
+    var html = '';
+    if (isMac) {
+      html += '<div class="card"><div class="card-title"><span>' + tr('冷启动监听代理 (LaunchAgent)', 'Cold-Start Agent (LaunchAgent)') + '</span>' +
+        '<button id="mt-repair" class="btn btn-primary btn-sm">' + tr('重载监听代理', 'Reload Agent') + '</button></div>' +
+        '<div class="kv-row"><span class="kv-k">' + tr('原生启动器 (.app)', 'Native Launcher (.app)') + '</span><span class="kv-v"><span class="badge ' + (sc.macAppInstalled ? 'ok' : 'err') + '">' + (sc.macAppInstalled ? tr('已安装', 'Installed') : tr('未找到', 'Missing')) + '</span></span></div>' +
+        '<div class="kv-row"><span class="kv-k">' + tr('后台监听 (local.antigravity.splash-agent)', 'Background Agent') + '</span><span class="kv-v"><span class="badge ' + (sc.macAgentInstalled ? 'ok' : 'warn') + '">' + (sc.macAgentInstalled ? tr('已启用', 'Enabled') : tr('未启用', 'Disabled')) + '</span></span></div>' +
+        '</div>';
+    } else {
+      html += '<div class="card"><div class="card-title"><span>' + tr('快捷方式状态', 'Shortcuts') + '</span>' +
+        '<button id="mt-repair" class="btn btn-primary btn-sm">' + tr('修复快捷方式', 'Repair') + '</button></div>' +
+        '<div class="table-scroll"><table class="data-table"><thead><tr><th>' + tr('位置', 'Location') + '</th><th>' + tr('状态', 'Status') + '</th><th>AUMID</th></tr></thead><tbody>';
+      scList.forEach(function (s) {
+        var b = s.status === 'ok' ? 'ok' : (s.status === 'overwritten' ? 'warn' : 'err');
+        html += '<tr><td>' + esc(s.name) + '</td><td><span class="badge ' + b + '">' + esc(s.status) + '</span></td><td>' + (s.aumidOk ? '✓' : esc(s.aumid || '-')) + '</td></tr>';
+      });
+      html += '</tbody></table></div></div>';
+    }
 
     html += '<div class="card"><div class="card-title"><span>' + tr('目录与诊断', 'Folders & Diagnostics') + '</span></div>' +
       '<div class="toolbar-group">' +
@@ -905,9 +1077,22 @@
     html += '<div class="card"><div class="card-title"><span>' + tr('重启插件后台', 'Restart MCP Server') + '</span></div>' +
       '<p style="color:var(--fg-2);font-size:12px">' + tr('升级插件后，请在 Antigravity 的 “MCP Servers” 设置中重启 antigravity-splash_splash 服务以加载新版本。', 'After upgrading, restart antigravity-splash_splash in Antigravity MCP Servers settings.') + '</p></div>';
 
-    html += '<div class="card"><div class="card-title"><span>' + tr('卸载命令（仅供复制，不会在此执行）', 'Uninstall Command (copy only)') + '</span>' +
-      '<button id="mt-copy-uninst" class="btn btn-sm">' + tr('复制', 'Copy') + '</button></div>' +
-      '<div class="code-box" id="uninst-cmd">' + esc(uninstallCmd) + '</div></div>';
+    html += '<div class="card"><div class="card-title"><span>' + tr('一键卸载', 'One-Click Uninstall') + '</span></div>' +
+      '<p style="color:var(--fg-2);font-size:12px">' +
+      (isMac
+        ? tr('将自动停止并移除后台监听代理、AntigravitySplash.app 与本插件，不会修改原版 Antigravity.app。', 'Automatically removes the background agent, AntigravitySplash.app, and this plugin without touching Antigravity.app.')
+        : tr('将自动还原桌面、开始菜单与任务栏快捷方式回原版 Antigravity，并移除启动器与插件。', 'Automatically restores Desktop, Start Menu, and Taskbar shortcuts to Antigravity and removes the launcher and plugin.')) +
+      '</p>' +
+      '<div class="uninstall-actions">' +
+      '<label class="chk-row"><input id="mt-keep-data" type="checkbox" checked /> ' + tr('保留我的个人配置与自定义动画', 'Keep my config and custom animations') + '</label>' +
+      '<button id="mt-uninstall-btn" class="btn btn-danger btn-sm">' + tr('一键卸载开机动画', 'Uninstall Splash') + '</button>' +
+      '</div>' +
+      '<div id="mt-uninstall-status"></div>' +
+      '<details style="margin-top:10px"><summary style="cursor:pointer;font-size:11.5px;color:var(--fg-3)">' + tr('查看手动卸载命令（备选）', 'Manual uninstall command (fallback)') + '</summary>' +
+      '<div style="display:flex;align-items:center;gap:6px;margin-top:6px">' +
+      '<div class="code-box" id="uninst-cmd" style="flex:1">' + esc(uninstallCmd) + '</div>' +
+      '<button id="mt-copy-uninst" class="btn btn-sm">' + tr('复制', 'Copy') + '</button></div></details>' +
+      '</div>';
 
     var root = document.getElementById('tab-content');
     root.innerHTML = html;
@@ -915,7 +1100,7 @@
     document.getElementById('mt-repair').addEventListener('click', function (e) {
       e.target.disabled = true;
       callTool('splash_repair_shortcuts', {}).then(function () {
-        showToast(tr('修复完成', 'Repair finished'));
+        showToast(isMac ? tr('监听代理已重载', 'Agent reloaded') : tr('修复完成', 'Repair finished'));
         loadCurrentTab();
       }, function (err) { e.target.disabled = false; showToast(String(err), true); });
     });
@@ -930,6 +1115,48 @@
         e.target.disabled = false;
         showToast(tr('诊断包已导出', 'Diagnostics exported'));
       }, function (err) { e.target.disabled = false; showToast(String(err), true); });
+    });
+
+    var uninstConfirm = false;
+    var uninstTimer = null;
+    var uninstBtn = document.getElementById('mt-uninstall-btn');
+    uninstBtn.addEventListener('click', function () {
+      if (!uninstConfirm) {
+        uninstConfirm = true;
+        uninstBtn.textContent = tr('再次点击确认卸载', 'Click again to confirm');
+        uninstBtn.className = 'btn btn-danger-solid btn-sm';
+        uninstTimer = setTimeout(function () {
+          uninstConfirm = false;
+          uninstBtn.textContent = tr('一键卸载开机动画', 'Uninstall Splash');
+          uninstBtn.className = 'btn btn-danger btn-sm';
+        }, 5000);
+        return;
+      }
+      if (uninstTimer) clearTimeout(uninstTimer);
+      uninstBtn.disabled = true;
+      uninstBtn.textContent = tr('正在卸载…', 'Uninstalling…');
+      var keepUserData = Boolean(document.getElementById('mt-keep-data').checked);
+      callTool('splash_uninstall', { confirm: true, keepUserData: keepUserData }).then(function (r) {
+        var sc = r.structuredContent || {};
+        if (r.isError || !sc.ok) {
+          uninstBtn.disabled = false;
+          uninstConfirm = false;
+          uninstBtn.textContent = tr('一键卸载开机动画', 'Uninstall Splash');
+          uninstBtn.className = 'btn btn-danger btn-sm';
+          showToast((r.content && r.content[0] && r.content[0].text) || tr('卸载失败', 'Uninstall failed'), true);
+          return;
+        }
+        document.getElementById('mt-uninstall-status').innerHTML =
+          '<div class="info-banner ok">' + tr('后台一键卸载已启动！请稍候 2 秒后重启 Antigravity，开机动画与侧边栏插件即会完全移除。', 'Uninstall started! Restart Antigravity in 2 seconds to finish removing the splash launcher and plugin.') + '</div>';
+        uninstBtn.textContent = tr('已启动卸载', 'Uninstall started');
+        showToast(tr('已启动一键卸载', 'Uninstall started'));
+      }, function (err) {
+        uninstBtn.disabled = false;
+        uninstConfirm = false;
+        uninstBtn.textContent = tr('一键卸载开机动画', 'Uninstall Splash');
+        uninstBtn.className = 'btn btn-danger btn-sm';
+        showToast(String(err), true);
+      });
     });
 
     document.getElementById('mt-copy-uninst').addEventListener('click', function () {

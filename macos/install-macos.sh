@@ -15,10 +15,12 @@ if [ -f "${ROOT_DIR}/VERSION" ]; then
 fi
 
 SKIP_DOCK_FIX=false
+FORCE_BUILD=false
 APP_DEST=""
 for arg in "$@"; do
   case "${arg}" in
     --skip-dock-fix) SKIP_DOCK_FIX=true ;;
+    --build)         FORCE_BUILD=true ;;
     *)
       if [ -z "${APP_DEST}" ]; then
         APP_DEST="${arg}"
@@ -42,9 +44,33 @@ if [ -f "${OLD_BUNDLE_CFG}" ] && [ ! -f "${USER_CFG}" ]; then
   cp "${OLD_BUNDLE_CFG}" "${USER_CFG}"
 fi
 
-echo "==> [1/5] 构建并安装原生开机动画启动器、插件后台与监听代理 v${VERSION}..."
-chmod +x "${SCRIPT_DIR}/build-macos.sh"
-"${SCRIPT_DIR}/build-macos.sh" "${APP_DEST}"
+PREBUILT_APP="${ROOT_DIR}/AntigravitySplash.app"
+USE_PREBUILT=false
+if [ "${FORCE_BUILD}" = false ] \
+   && [ -x "${PREBUILT_APP}/Contents/MacOS/AntigravitySplash" ] \
+   && [ -x "${PREBUILT_APP}/Contents/MacOS/AntigravitySplashMcp" ] \
+   && [ -x "${PREBUILT_APP}/Contents/MacOS/AntigravitySplashAgent" ]; then
+  USE_PREBUILT=true
+fi
+
+if [ "${USE_PREBUILT}" = true ]; then
+  echo "==> [1/5] 检测到预编译启动器，免编译直接安装 v${VERSION} -> ${APP_DEST}..."
+  if [ "$(cd "$(dirname "${PREBUILT_APP}")" && pwd)/$(basename "${PREBUILT_APP}")" != "${APP_DEST}" ]; then
+    rm -rf "${APP_DEST}"
+    cp -R "${PREBUILT_APP}" "${APP_DEST}"
+  fi
+  [ -f "${SCRIPT_DIR}/uninstall-macos.sh" ] && cp "${SCRIPT_DIR}/uninstall-macos.sh" "${APP_DEST}/Contents/Resources/uninstall-macos.sh"
+  chmod +x \
+    "${APP_DEST}/Contents/MacOS/AntigravitySplash" \
+    "${APP_DEST}/Contents/MacOS/AntigravitySplashMcp" \
+    "${APP_DEST}/Contents/MacOS/AntigravitySplashAgent" \
+    "${APP_DEST}/Contents/Resources/uninstall-macos.sh" 2>/dev/null || true
+  xattr -dr com.apple.quarantine "${APP_DEST}" >/dev/null 2>&1 || true
+else
+  echo "==> [1/5] 构建并安装原生开机动画启动器、插件后台与监听代理 v${VERSION}..."
+  chmod +x "${SCRIPT_DIR}/build-macos.sh"
+  "${SCRIPT_DIR}/build-macos.sh" "${APP_DEST}"
+fi
 
 echo "==> [2/5] 写入安装元数据..."
 INSTALLED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"

@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.IO.Compression;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
@@ -15,8 +16,38 @@ namespace AntigravitySplashLauncher
     {
         private const string ManagerUiUri = "ui://antigravity-splash/manager.html";
         private const string ManagerUiMime = "text/html;profile=mcp-app";
+        private const uint SPI_GETCLIENTAREAANIMATION = 0x1042;
         private static readonly string[] SupportedProtocols = { "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05" };
         private static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 32 * 1024 * 1024 };
+
+        [DllImport("user32.dll")]
+        private static extern bool SystemParametersInfo(uint uiAction, uint uiParam, out bool pvParam, uint fWinIni);
+
+        private static bool DetectSystemReducedMotion()
+        {
+            try
+            {
+                bool animationsEnabled = true;
+                if (SystemParametersInfo(SPI_GETCLIENTAREAANIMATION, 0, out animationsEnabled, 0))
+                {
+                    return !animationsEnabled;
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("DetectSystemReducedMotion failed: " + ex.Message);
+            }
+            return false;
+        }
+
+        private static Dictionary<string, object> BuildSystemInfo()
+        {
+            return new Dictionary<string, object>
+            {
+                { "platform", "windows" },
+                { "reducedMotion", DetectSystemReducedMotion() }
+            };
+        }
 
         // 30-second cache for shortcut status (SPEC §6.3)
         private static Dictionary<string, object> _cachedStatus = null;
@@ -335,7 +366,14 @@ namespace AntigravitySplashLauncher
                     }, BothMeta()),
 
                 MakeTool("splash_export_diagnostics", "导出诊断包", "打包配置、状态、日志、动画列表与系统信息（不含 WebView2 缓存）到 zip 文件。",
-                    null, BothMeta())
+                    null, BothMeta()),
+
+                MakeTool("splash_uninstall", "一键卸载", "还原桌面/开始菜单/任务栏快捷方式并卸载开机动画与插件（需 confirm=true）。",
+                    new Dictionary<string, object>
+                    {
+                        { "confirm", new Dictionary<string, object> { { "type", "boolean" } } },
+                        { "keepUserData", new Dictionary<string, object> { { "type", "boolean" } } }
+                    }, BothMeta())
             };
 
             return new Dictionary<string, object> { { "tools", tools } };
@@ -398,7 +436,8 @@ namespace AntigravitySplashLauncher
                     {
                         { "effective", effective },
                         { "user", userRaw },
-                        { "defaults", defaults }
+                        { "defaults", defaults },
+                        { "system", BuildSystemInfo() }
                     };
                     if (includeSchema) data["schema"] = SplashConfig.LoadSchema();
                     return ToolResult("已读取开机动画配置（v3）。", data);
@@ -481,6 +520,10 @@ namespace AntigravitySplashLauncher
                 {
                     return HandleExportDiagnostics();
                 }
+                case "splash_uninstall":
+                {
+                    return HandleUninstall(args);
+                }
                 default:
                     return ToolResult("未知工具：" + name, new Dictionary<string, object>(), true);
             }
@@ -502,6 +545,7 @@ namespace AntigravitySplashLauncher
             {
                 { "enabled", cfg.Enabled },
                 { "coldStartOnly", cfg.ColdStartOnly },
+                { "system", BuildSystemInfo() },
                 { "versions", new Dictionary<string, object>
                     {
                         { "runtime", Paths.AppVersion },
@@ -520,7 +564,8 @@ namespace AntigravitySplashLauncher
                 { "playback", new Dictionary<string, object>
                     {
                         { "playMode", cfg.Playback.PlayMode },
-                        { "playbackRate", cfg.Playback.PlaybackRate }
+                        { "playbackRate", cfg.Playback.PlaybackRate },
+                        { "respectReducedMotion", cfg.Playback.RespectReducedMotion }
                     }
                 },
                 { "theme", new Dictionary<string, object>
@@ -542,7 +587,7 @@ namespace AntigravitySplashLauncher
                         { "dataDir", Paths.DataDir },
                         { "animationsDir", Paths.UserAnimationsDir },
                         { "guidePath", Path.Combine(Paths.RuntimeDir, "docs", "ANIMATION-GUIDE.md") },
-                        { "uninstallCommand", "powershell -NoProfile -ExecutionPolicy Bypass -File \"" + Path.Combine(Paths.ToolsDir, "uninstall.ps1") + "\"" }
+                        { "uninstallCommand", "powershell -NoProfile -ExecutionPolicy Bypass -File \"" + Path.Combine(Paths.ToolsDir, "uninstall.ps1") + "\" -RemoveAll" }
                     }
                 }
             };
@@ -838,6 +883,41 @@ namespace AntigravitySplashLauncher
             catch { }
 
             return ToolResult("已导出诊断包：" + zipPath, new Dictionary<string, object> { { "ok", true }, { "path", zipPath } });
+        }
+
+        private static Dictionary<string, object> HandleUninstall(Dictionary<string, object> args)
+        {
+            if (!GetBool(args, "confirm", false))
+            {
+                return ToolResult("卸载需要传入 confirm=true 确认。", new Dictionary<string, object> { { "ok", false } }, true);
+            }
+            bool keepUserData = GetBool(args, "keepUserData", false);
+            string srcScript = Path.Combine(Paths.ToolsDir, "uninstall.ps1");
+            if (!File.Exists(srcScript))
+            {
+                return ToolResult("未找到卸载脚本：" + srcScript, new Dictionary<string, object> { { "ok", false } }, true);
+            }
+            try
+            {
+                string tmpScript = Path.Combine(Path.GetTempPath(), "ag-splash-uninstall-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".ps1");
+                File.Copy(srcScript, tmpScript, true);
+                string extraFlags = keepUserData ? "-RemoveAll -KeepUserConfig" : "-RemoveAll";
+                string psCmd = "Start-Sleep -Seconds 1; & '" + tmpScript.Replace("'", "''") + "' " + extraFlags + "; Remove-Item -Path '" + tmpScript.Replace("'", "''") + "' -Force -ErrorAction SilentlyContinue";
+                var psi = new ProcessStartInfo
+                {
+                    FileName = "powershell.exe",
+                    Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command \"" + psCmd.Replace("\"", "\\\"") + "\"",
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
+                Process.Start(psi);
+                return ToolResult("已启动后台一键卸载（将自动还原桌面、开始菜单与任务栏快捷方式并移除插件），请稍候 2 秒后重启 Antigravity。",
+                    new Dictionary<string, object> { { "ok", true }, { "keepUserData", keepUserData } });
+            }
+            catch (Exception ex)
+            {
+                return ToolResult("启动卸载程序失败：" + ex.Message, new Dictionary<string, object> { { "ok", false } }, true);
+            }
         }
 
         private static Dictionary<string, object> GetShortcutStatus(bool forceRefresh)

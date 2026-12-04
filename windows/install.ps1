@@ -614,10 +614,14 @@ function Deploy-Runtime {
     Copy-Item -Path $guideSrc -Destination (Join-Path $runtimeDir 'docs\ANIMATION-GUIDE.md') -Force
   }
 
-  # 部署维护脚本供面板“修复快捷方式”和“卸载命令”使用（SPEC §6.6）
+  # 部署维护脚本供面板“修复快捷方式”和“一键卸载”使用（SPEC §6.6）
   foreach ($scFile in @('install.ps1', 'uninstall.ps1')) {
     $sf = Join-Path $rootDir "windows\$scFile"
     if (Test-Path $sf) { Copy-Item -Path $sf -Destination (Join-Path $runtimeDir "tools\$scFile") -Force }
+  }
+  $batUninst = Join-Path $rootDir '一键卸载.bat'
+  if (Test-Path $batUninst) {
+    Copy-Item -Path $batUninst -Destination (Join-Path $runtimeDir 'tools\一键卸载.bat') -Force
   }
 
   # 写入 install-info.json 供 Skill 动态定位源码目录与版本

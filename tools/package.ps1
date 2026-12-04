@@ -44,6 +44,7 @@ try {
   $topFiles = @(
     'VERSION', 'CHANGELOG.md', 'README.md',
     'splash-config.default.json', 'config.schema.json',
+    '一键安装.bat', '一键卸载.bat',
     'AntigravitySplash.exe', 'AntigravitySplashMcp.exe'
   )
   foreach ($f in $topFiles) {

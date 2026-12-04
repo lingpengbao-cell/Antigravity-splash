@@ -14,10 +14,10 @@
     "alignCorrection": true
   },
   "playback": {
-    "playMode": "auto",
+    "playMode": "full",
     "fullPlaysBeforeCompact": 3,
     "playbackRate": 1.0,
-    "respectReducedMotion": true
+    "respectReducedMotion": false
   },
   "readiness": {
     "waitForApp": true,

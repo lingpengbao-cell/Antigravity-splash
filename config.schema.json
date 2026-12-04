@@ -102,8 +102,11 @@
           "default": 0.8,
           "minimum": 0.3,
           "maximum": 1.0,
-          "x-group": "window",
-          "x-order": 2,
+          "x-group": "advanced",
+          "x-subGroup": "window",
+          "x-order": 1,
+          "x-advanced": true,
+          "x-showWhen": { "window.mode": "matchApp" },
           "x-widget": "slider",
           "x-step": 0.05,
           "x-title": { "zh-CN": "默认窗口占比", "en": "Default size ratio" },
@@ -113,8 +116,11 @@
           "type": "string",
           "default": "auto",
           "pattern": "^(auto|[0-9]|[1-5][0-9]|6[0-4])$",
-          "x-group": "window",
-          "x-order": 3,
+          "x-group": "advanced",
+          "x-subGroup": "window",
+          "x-order": 2,
+          "x-advanced": true,
+          "x-showWhen": { "window.mode": "matchApp" },
           "x-widget": "text",
           "x-title": { "zh-CN": "窗口圆角", "en": "Corner radius" },
           "x-description": { "zh-CN": "填写 auto 跟随系统圆角，或 0–64 的整数像素值", "en": "Use auto for system corners, or an integer pixel value from 0 to 64" }
@@ -122,8 +128,11 @@
         "alignCorrection": {
           "type": "boolean",
           "default": true,
-          "x-group": "window",
-          "x-order": 4,
+          "x-group": "advanced",
+          "x-subGroup": "window",
+          "x-order": 3,
+          "x-advanced": true,
+          "x-showWhen": { "window.mode": "matchApp" },
           "x-widget": "toggle",
           "x-title": { "zh-CN": "就绪时自动对齐", "en": "Align on ready" },
           "x-description": { "zh-CN": "检测到 Antigravity 实际窗口位置偏差较大时平滑对齐", "en": "Smoothly align to the actual Antigravity window when bounds differ" }
@@ -140,19 +149,19 @@
       "properties": {
         "playMode": {
           "type": "string",
-          "default": "auto",
-          "enum": ["auto", "full", "compact", "minimal"],
+          "default": "full",
+          "enum": ["full", "compact", "minimal", "auto"],
           "x-group": "playback",
           "x-order": 1,
           "x-widget": "segmented",
           "x-enumLabels": {
-            "auto": { "zh-CN": "自动", "en": "Auto" },
             "full": { "zh-CN": "完整", "en": "Full" },
             "compact": { "zh-CN": "精简", "en": "Compact" },
-            "minimal": { "zh-CN": "极简", "en": "Minimal" }
+            "minimal": { "zh-CN": "极简", "en": "Minimal" },
+            "auto": { "zh-CN": "自动", "en": "Auto" }
           },
           "x-title": { "zh-CN": "播放模式", "en": "Play mode" },
-          "x-description": { "zh-CN": "自动模式会先播放几次完整版，之后切换为精简版", "en": "Auto plays full mode for the first few runs, then switches to compact" }
+          "x-description": { "zh-CN": "完整：每次播放全流程；精简：跳过开场段；极简：快速淡入淡出；自动：前几次完整后转精简", "en": "Full: always play complete; Compact: skip intro; Minimal: quick fade; Auto: full for first few runs then compact" }
         },
         "fullPlaysBeforeCompact": {
           "type": "integer",
@@ -161,6 +170,7 @@
           "maximum": 1000,
           "x-group": "playback",
           "x-order": 2,
+          "x-showWhen": { "playback.playMode": "auto" },
           "x-widget": "number",
           "x-step": 1,
           "x-title": { "zh-CN": "完整版播放次数", "en": "Full plays before compact" },
@@ -183,12 +193,12 @@
         },
         "respectReducedMotion": {
           "type": "boolean",
-          "default": true,
+          "default": false,
           "x-group": "playback",
           "x-order": 4,
           "x-widget": "toggle",
           "x-title": { "zh-CN": "遵循系统“减少动态效果”", "en": "Respect reduced motion" },
-          "x-description": { "zh-CN": "系统开启减少动态效果时自动使用极简模式", "en": "Automatically use minimal mode when OS reduced motion is enabled" }
+          "x-description": { "zh-CN": "开启后，若系统已启用“减少动态效果”，播放模式将自动联动切换为极简模式", "en": "When enabled and OS reduced motion is active, play mode automatically switches to minimal" }
         }
       }
     },
@@ -203,8 +213,10 @@
         "waitForApp": {
           "type": "boolean",
           "default": true,
-          "x-group": "readiness",
+          "x-group": "advanced",
+          "x-subGroup": "readiness",
           "x-order": 1,
+          "x-advanced": true,
           "x-widget": "toggle",
           "x-title": { "zh-CN": "等待应用窗口就绪", "en": "Wait for app window" },
           "x-description": { "zh-CN": "开启后动画会在等待阶段呼吸，直到主窗口可见后退场", "en": "Hold in breathing wait state until the main window is ready" }
@@ -214,8 +226,11 @@
           "default": 250,
           "minimum": 0,
           "maximum": 5000,
-          "x-group": "readiness",
+          "x-group": "advanced",
+          "x-subGroup": "readiness",
           "x-order": 2,
+          "x-advanced": true,
+          "x-showWhen": { "readiness.waitForApp": true },
           "x-widget": "number",
           "x-step": 50,
           "x-unit": "ms",
@@ -227,8 +242,11 @@
           "default": 8000,
           "minimum": 500,
           "maximum": 60000,
-          "x-group": "readiness",
+          "x-group": "advanced",
+          "x-subGroup": "readiness",
           "x-order": 3,
+          "x-advanced": true,
+          "x-showWhen": { "readiness.waitForApp": true },
           "x-widget": "number",
           "x-step": 500,
           "x-unit": "ms",
@@ -240,7 +258,8 @@
           "default": 15000,
           "minimum": 2000,
           "maximum": 120000,
-          "x-group": "readiness",
+          "x-group": "advanced",
+          "x-subGroup": "readiness",
           "x-order": 4,
           "x-widget": "number",
           "x-step": 1000,
@@ -278,8 +297,10 @@
           "type": "string",
           "default": "#FFFFFF",
           "pattern": "^#[0-9A-Fa-f]{6}$",
-          "x-group": "theme",
-          "x-order": 2,
+          "x-group": "advanced",
+          "x-subGroup": "theme",
+          "x-order": 1,
+          "x-advanced": true,
           "x-widget": "color",
           "x-title": { "zh-CN": "浅色退场光晕色", "en": "Light bloom color" },
           "x-description": { "zh-CN": "浅色主题退场结束时铺满屏幕的颜色", "en": "Color that fills the screen at the end of light-theme exit" }
@@ -288,8 +309,10 @@
           "type": "string",
           "default": "#1F1F1F",
           "pattern": "^#[0-9A-Fa-f]{6}$",
-          "x-group": "theme",
-          "x-order": 3,
+          "x-group": "advanced",
+          "x-subGroup": "theme",
+          "x-order": 2,
+          "x-advanced": true,
           "x-widget": "color",
           "x-title": { "zh-CN": "深色退场光晕色", "en": "Dark bloom color" },
           "x-description": { "zh-CN": "深色主题退场结束时铺满屏幕的颜色", "en": "Color that fills the screen at the end of dark-theme exit" }

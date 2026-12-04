@@ -25,10 +25,10 @@ namespace AntigravitySplashLauncher
 
     internal sealed class PlaybackSettings
     {
-        public string PlayMode = "auto";
+        public string PlayMode = "full";
         public int FullPlaysBeforeCompact = 3;
         public double PlaybackRate = 1.0;
-        public bool RespectReducedMotion = true;
+        public bool RespectReducedMotion = false;
     }
 
     internal sealed class ReadinessSettings
@@ -293,10 +293,10 @@ namespace AntigravitySplashLauncher
                 },
                 { "playback", new Dictionary<string, object>
                     {
-                        { "playMode", "auto" },
+                        { "playMode", "full" },
                         { "fullPlaysBeforeCompact", 3 },
                         { "playbackRate", ReadDouble(v1, "playbackRate", 1.0) },
-                        { "respectReducedMotion", true }
+                        { "respectReducedMotion", false }
                     }
                 },
                 { "readiness", new Dictionary<string, object>

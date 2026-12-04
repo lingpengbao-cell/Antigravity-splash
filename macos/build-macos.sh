@@ -2,12 +2,25 @@
 set -euo pipefail
 
 # 在 macOS 上编译生成零外部依赖的原生 AntigravitySplash.app 启动器 + AntigravitySplashMcp（v3）
+# 用法：./macos/build-macos.sh [--universal] [输出路径]
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-OUT_APP="${1:-${ROOT_DIR}/AntigravitySplash.app}"
+UNIVERSAL=false
+OUT_APP=""
+for arg in "$@"; do
+  case "${arg}" in
+    --universal) UNIVERSAL=true ;;
+    *)
+      if [ -z "${OUT_APP}" ]; then
+        OUT_APP="${arg}"
+      fi
+      ;;
+  esac
+done
+OUT_APP="${OUT_APP:-${ROOT_DIR}/AntigravitySplash.app}"
 
 if ! command -v swiftc >/dev/null 2>&1; then
-  echo "错误：未检测到 swiftc。请先运行 xcode-select --install 安装 Xcode 命令行工具。" >&2
+  echo "错误：未检测到 swiftc。请先运行 xcode-select --install 安装 Xcode 命令行工具，或直接下载预编译的 macOS 发布包。" >&2
   exit 1
 fi
 
@@ -29,7 +42,11 @@ if [ -f "${ROOT_DIR}/tools/build-ui.sh" ]; then
   "${ROOT_DIR}/tools/build-ui.sh" "${ROOT_DIR}/ui/dist/manager.html"
 fi
 
-echo "正在为 ${TARGET_TRIPLE} 构建 AntigravitySplash.app v${VERSION} -> ${OUT_APP} ..."
+if [ "${UNIVERSAL}" = true ]; then
+  echo "正在为 Universal (arm64 + x86_64) 构建 AntigravitySplash.app v${VERSION} -> ${OUT_APP} ..."
+else
+  echo "正在为 ${TARGET_TRIPLE} 构建 AntigravitySplash.app v${VERSION} -> ${OUT_APP} ..."
+fi
 rm -rf "${OUT_APP}"
 mkdir -p "${OUT_APP}/Contents/MacOS" "${OUT_APP}/Contents/Resources/assets" "${OUT_APP}/Contents/Resources/ui" "${OUT_APP}/Contents/Resources/docs"
 
@@ -40,32 +57,41 @@ SHARED_SRCS=(
   "${SCRIPT_DIR}/src/Shared/AnimationCatalog.swift"
 )
 
+compile_bin() {
+  local out_path="$1"
+  shift
+  if [ "${UNIVERSAL}" = true ]; then
+    local tmp_arm="${out_path}.arm64"
+    local tmp_x64="${out_path}.x86_64"
+    swiftc -O -target "arm64-apple-macos${MIN_MACOS}" "$@" -o "${tmp_arm}"
+    swiftc -O -target "x86_64-apple-macos${MIN_MACOS}" "$@" -o "${tmp_x64}"
+    lipo -create -output "${out_path}" "${tmp_arm}" "${tmp_x64}"
+    rm -f "${tmp_arm}" "${tmp_x64}"
+  else
+    swiftc -O -target "${TARGET_TRIPLE}" "$@" -o "${out_path}"
+  fi
+}
+
 # 1. 编译启动器 AntigravitySplash
-swiftc -O \
-  -target "${TARGET_TRIPLE}" \
+compile_bin "${OUT_APP}/Contents/MacOS/AntigravitySplash" \
   -framework Cocoa \
   -framework WebKit \
   -framework QuartzCore \
   "${SHARED_SRCS[@]}" \
   "${SCRIPT_DIR}/src/Launcher/WindowAndTheme.swift" \
   "${SCRIPT_DIR}/src/Launcher/SchemeHandler.swift" \
-  "${SCRIPT_DIR}/src/Launcher/main.swift" \
-  -o "${OUT_APP}/Contents/MacOS/AntigravitySplash"
+  "${SCRIPT_DIR}/src/Launcher/main.swift"
 
 # 2. 编译插件后台 AntigravitySplashMcp
-swiftc -O \
-  -target "${TARGET_TRIPLE}" \
+compile_bin "${OUT_APP}/Contents/MacOS/AntigravitySplashMcp" \
   "${SHARED_SRCS[@]}" \
-  "${SCRIPT_DIR}/src/Mcp/McpServer.swift" \
-  -o "${OUT_APP}/Contents/MacOS/AntigravitySplashMcp"
+  "${SCRIPT_DIR}/src/Mcp/McpServer.swift"
 
 # 3. 编译后台冷启动监听代理 AntigravitySplashAgent（轻量无 WebKit，实现单图标体验）
-swiftc -O \
-  -target "${TARGET_TRIPLE}" \
+compile_bin "${OUT_APP}/Contents/MacOS/AntigravitySplashAgent" \
   -framework Cocoa \
   "${SHARED_SRCS[@]}" \
-  "${SCRIPT_DIR}/src/Agent/AgentMain.swift" \
-  -o "${OUT_APP}/Contents/MacOS/AntigravitySplashAgent"
+  "${SCRIPT_DIR}/src/Agent/AgentMain.swift"
 
 chmod +x \
   "${OUT_APP}/Contents/MacOS/AntigravitySplash" \
