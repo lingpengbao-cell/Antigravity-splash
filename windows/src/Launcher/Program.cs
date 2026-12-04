@@ -76,7 +76,9 @@ namespace AntigravitySplashLauncher
                 bool cursorMutated;
                 AnimationInfo selected = AnimationCatalog.SelectAnimation(
                     catalog, config, state, cli.AnimationOverride, isNonLaunch, out cursorMutated);
-                AnimationInfo fallbackAnim = catalog.Find(a => a.Valid && a.Id == "gemini-hello") ?? selected;
+                AnimationInfo fallbackAnim = catalog.Find(a => a.Valid && a.Id == "gemini-hello")
+                    ?? catalog.Find(a => a.Valid && a.Id == "pulse-dots")
+                    ?? selected;
 
                 if (selected == null)
                 {
@@ -92,7 +94,7 @@ namespace AntigravitySplashLauncher
                 bool reducedMotion = ThemeProbe.DetectReducedMotion();
                 string resolvedTheme = ThemeProbe.ResolveExitTheme(config.Theme.ExitTheme);
                 string resolvedPlayMode = ResolvePlayMode(config, state, selected.Id, reducedMotion, cli.ModeOverride);
-                InitialWindowPlacement placement = AppWindowLocator.ResolveInitialPlacement(config, state);
+                InitialWindowPlacement placement = AppWindowLocator.ResolveInitialPlacement(config, state, cli.PreviewMode, targetExe);
 
                 Log.Info(string.Format(
                     "Resolved runtime: anim={0} mode={1} theme={2} windowMode={3} reducedMotion={4} rate={5:0.##} animPlayCount={6}",
@@ -173,16 +175,22 @@ namespace AntigravitySplashLauncher
                 string cssPath = Path.Combine(Paths.RuntimeAssetsDir, "runtime.css");
                 string libPath = Path.Combine(Paths.RuntimeAssetsDir, "lib.js");
                 string rtPath = Path.Combine(Paths.RuntimeAssetsDir, "runtime.js");
-                string animPath = Path.Combine(Paths.BuiltInAnimationsDir, "gemini-hello", "animation.js");
+                string inlineId = "pulse-dots";
+                string animPath = Path.Combine(Paths.BuiltInAnimationsDir, "pulse-dots", "animation.js");
+                if (!File.Exists(animPath))
+                {
+                    inlineId = "gemini-hello";
+                    animPath = Path.Combine(Paths.BuiltInAnimationsDir, "gemini-hello", "animation.js");
+                }
 
                 if (File.Exists(cssPath) && File.Exists(libPath) && File.Exists(rtPath) && File.Exists(animPath))
                 {
-                    // In inline fallback mode, force resolvedAnimation to gemini-hello with empty baseUrl so runtime uses already-inlined registration
+                    // In inline fallback mode, force resolvedAnimation to the inlined built-in animation (pulse-dots) with empty baseUrl
                     var ser = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
                     var cfgObj = ser.Deserialize<Dictionary<string, object>>(configJson);
-                    var inlineSpec = fallbackSpec != null
+                    var inlineSpec = (fallbackSpec != null && fallbackSpec.ContainsKey("id") && string.Equals(Convert.ToString(fallbackSpec["id"]), inlineId, StringComparison.Ordinal))
                         ? (Dictionary<string, object>)SchemaValidator.DeepClone(fallbackSpec)
-                        : new Dictionary<string, object> { { "id", "gemini-hello" }, { "manifest", new Dictionary<string, object>() }, { "params", new Dictionary<string, object>() }, { "timings", new Dictionary<string, object>() } };
+                        : new Dictionary<string, object> { { "id", inlineId }, { "manifest", new Dictionary<string, object>() }, { "params", new Dictionary<string, object>() }, { "timings", new Dictionary<string, object>() } };
                     inlineSpec["baseUrl"] = "";
                     cfgObj["resolvedAnimation"] = inlineSpec;
                     cfgObj["fallbackAnimation"] = inlineSpec;

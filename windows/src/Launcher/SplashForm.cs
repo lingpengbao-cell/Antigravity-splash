@@ -204,6 +204,17 @@ namespace AntigravitySplashLauncher
                 InitializeWebView2();
                 return;
             }
+            if (_isFullScreen)
+            {
+                NativeMethods.SetWindowPos(
+                    Handle,
+                    NativeMethods.HWND_TOPMOST,
+                    Bounds.Left,
+                    Bounds.Top,
+                    Bounds.Width,
+                    Bounds.Height,
+                    NativeMethods.SWP_SHOWWINDOW);
+            }
             _watchdogTimer.Start();
 
             if (_previewMode)

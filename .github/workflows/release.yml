@@ -5,21 +5,152 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      animations_ref:
+        description: 'Animations repo branch, tag, or commit SHA (default: main)'
+        required: false
+        default: 'main'
+      release_tag:
+        description: 'Optional release tag to publish (e.g. v3.0.4; leave empty to build artifacts only)'
+        required: false
+        default: ''
+      prerelease:
+        description: 'Mark GitHub Release as prerelease'
+        required: false
+        type: boolean
+        default: false
+  repository_dispatch:
+    types:
+      - animations-updated
 
 permissions:
   contents: write
 
 jobs:
+  prepare-bundle:
+    name: Fetch & Validate Animations Bundle
+    runs-on: ubuntu-latest
+    outputs:
+      animations_ref: ${{ steps.resolve.outputs.animations_ref }}
+      animations_sha: ${{ steps.validate.outputs.animations_sha }}
+      release_tag: ${{ steps.resolve.outputs.release_tag }}
+      is_draft: ${{ steps.resolve.outputs.is_draft }}
+      is_prerelease: ${{ steps.resolve.outputs.is_prerelease }}
+      should_publish: ${{ steps.resolve.outputs.should_publish }}
+    steps:
+      - name: Checkout plugin repository
+        uses: actions/checkout@v4
+
+      - name: Read animations-source.json & resolve inputs
+        id: resolve
+        run: |
+          REPO="$(python3 -c 'import json; print(json.load(open("tools/animations-source.json"))["repository"])')"
+          DEFAULT_REF="$(python3 -c 'import json; print(json.load(open("tools/animations-source.json")).get("defaultRef", "main"))')"
+          VERSION="$(tr -d ' \t\r\n' < VERSION)"
+
+          ANIME_REF="${DEFAULT_REF}"
+          RELEASE_TAG=""
+          IS_DRAFT="false"
+          IS_PRERELEASE="false"
+          SHOULD_PUBLISH="false"
+
+          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            RELEASE_TAG="${GITHUB_REF_NAME}"
+            SHOULD_PUBLISH="true"
+          elif [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            ANIME_REF="${{ inputs.animations_ref }}"
+            [ -z "${ANIME_REF}" ] && ANIME_REF="${DEFAULT_REF}"
+            RELEASE_TAG="${{ inputs.release_tag }}"
+            IS_PRERELEASE="${{ inputs.prerelease }}"
+            if [ -n "${RELEASE_TAG}" ]; then
+              SHOULD_PUBLISH="true"
+            fi
+          elif [ "${GITHUB_EVENT_NAME}" = "repository_dispatch" ]; then
+            PAYLOAD_REF="${{ github.event.client_payload.animations_ref }}"
+            PAYLOAD_TAG="${{ github.event.client_payload.release_tag }}"
+            [ -n "${PAYLOAD_REF}" ] && ANIME_REF="${PAYLOAD_REF}"
+            if [ -n "${PAYLOAD_TAG}" ]; then
+              RELEASE_TAG="${PAYLOAD_TAG}"
+            else
+              RELEASE_TAG="v${VERSION}-anime-$(date -u +%Y%m%d%H%M)"
+            fi
+            IS_DRAFT="true"
+            SHOULD_PUBLISH="true"
+          fi
+
+          echo "animations_repo=${REPO}" >> "${GITHUB_OUTPUT}"
+          echo "animations_ref=${ANIME_REF}" >> "${GITHUB_OUTPUT}"
+          echo "release_tag=${RELEASE_TAG}" >> "${GITHUB_OUTPUT}"
+          echo "is_draft=${IS_DRAFT}" >> "${GITHUB_OUTPUT}"
+          echo "is_prerelease=${IS_PRERELEASE}" >> "${GITHUB_OUTPUT}"
+          echo "should_publish=${SHOULD_PUBLISH}" >> "${GITHUB_OUTPUT}"
+
+      - name: Checkout animations repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.resolve.outputs.animations_repo }}
+          ref: ${{ steps.resolve.outputs.animations_ref }}
+          path: _external_animations
+          token: ${{ secrets.ANIMATIONS_REPO_TOKEN }}
+
+      - name: Validate animations & stage bundle
+        id: validate
+        run: |
+          ANIME_SHA="$(git -C _external_animations rev-parse HEAD)"
+          echo "animations_sha=${ANIME_SHA}" >> "${GITHUB_OUTPUT}"
+          echo "animations_sha=${ANIME_SHA}" >> "${GITHUB_ENV}"
+
+          mkdir -p _bundle_stage/animations
+          PACK_PATHS="$(python3 tools/validate-animations.py \
+            --plugin-root . \
+            --source _external_animations \
+            --plugin-sha "${GITHUB_SHA}" \
+            --anime-ref "${{ steps.resolve.outputs.animations_ref }}" \
+            --anime-sha "${ANIME_SHA}" \
+            --write-manifest _bundle_stage/bundle-manifest.json \
+            --write-notes _bundle_stage/release-animations-table.md \
+            --print-ids)"
+
+          while IFS= read -r pack_path; do
+            [ -z "${pack_path}" ] && continue
+            pack_id="$(basename "${pack_path}")"
+            cp -R "${pack_path}" "_bundle_stage/animations/${pack_id}"
+          done <<< "${PACK_PATHS}"
+
+          cat _bundle_stage/release-animations-table.md
+
+      - name: Export animations_sha to resolve step output
+        run: echo "animations_sha=${animations_sha}" >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload validated animations bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: validated-animations
+          path: _bundle_stage
+          retention-days: 1
+
   build-macos:
     name: Build macOS Universal Release
+    needs: [prepare-bundle]
     runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
 
+      - name: Download validated animations bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: validated-animations
+          path: _bundle_stage
+
+      - name: Inject validated animations into assets/animations
+        run: |
+          cp -R _bundle_stage/animations/* assets/animations/
+          cp _bundle_stage/bundle-manifest.json ./bundle-manifest.json
+          rm -rf _bundle_stage
+
       - name: Build Universal AntigravitySplash.app & Package
         run: |
           chmod +x tools/*.sh macos/*.sh "一键安装.command" "一键卸载.command"
-          VERSION="$(tr -d ' \t\r\n' < VERSION)"
           ./macos/build-macos.sh --universal ./AntigravitySplash.app
           lipo -info ./AntigravitySplash.app/Contents/MacOS/AntigravitySplash
           ./tools/package.sh --macos-release
@@ -32,9 +163,25 @@ jobs:
 
   build-windows:
     name: Build Windows Release
+    needs: [prepare-bundle]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Download validated animations bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: validated-animations
+          path: _bundle_stage
+
+      - name: Inject validated animations into assets\animations
+        shell: pwsh
+        run: |
+          Get-ChildItem -Path _bundle_stage\animations -Directory | ForEach-Object {
+            Copy-Item -Path $_.FullName -Destination (Join-Path assets\animations $_.Name) -Recurse -Force
+          }
+          Copy-Item -Path _bundle_stage\bundle-manifest.json -Destination .\bundle-manifest.json -Force
+          Remove-Item -Path _bundle_stage -Recurse -Force
 
       - name: Build Windows Exes & Package
         shell: pwsh
@@ -49,20 +196,33 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [build-macos, build-windows]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [prepare-bundle, build-macos, build-windows]
+    if: needs.prepare-bundle.outputs.should_publish == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Download artifacts
+      - name: Download release artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-assets
           merge-multiple: true
 
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd release-assets
+          sha256sum *.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ needs.prepare-bundle.outputs.release_tag }}
+          draft: ${{ needs.prepare-bundle.outputs.is_draft == 'true' }}
+          prerelease: ${{ needs.prepare-bundle.outputs.is_prerelease == 'true' }}
           generate_release_notes: true
-          files: release-assets/*.zip
+          body_path: release-assets/release-animations-table.md
+          files: |
+            release-assets/*.zip
+            release-assets/SHA256SUMS.txt
+            release-assets/bundle-manifest.json

@@ -181,15 +181,21 @@ namespace AntigravitySplashLauncher
 
             var bounds = new Rectangle(rect.Left, rect.Top, w, h);
             var screen = Screen.FromRectangle(bounds);
-            bool isMaximized = NativeMethods.IsZoomed(hWnd);
-            bool isFullScreen = !isMaximized &&
-                                Math.Abs(bounds.Left - screen.Bounds.Left) <= 4 &&
-                                Math.Abs(bounds.Top - screen.Bounds.Top) <= 4 &&
-                                Math.Abs(bounds.Width - screen.Bounds.Width) <= 8 &&
-                                Math.Abs(bounds.Height - screen.Bounds.Height) <= 8;
+            bool matchesFullBounds =
+                Math.Abs(bounds.Left - screen.Bounds.Left) <= 4 &&
+                Math.Abs(bounds.Top - screen.Bounds.Top) <= 4 &&
+                Math.Abs(bounds.Width - screen.Bounds.Width) <= 8 &&
+                Math.Abs(bounds.Height - screen.Bounds.Height) <= 8;
+            bool isFullScreen = matchesFullBounds;
+            bool isMaximized = !isFullScreen && NativeMethods.IsZoomed(hWnd);
 
+            // For full-screen windows, snap cleanly to full physical screen bounds (covering taskbar)
+            if (isFullScreen)
+            {
+                bounds = screen.Bounds;
+            }
             // For maximized windows, clamp to monitor working area so extended frame shadow doesn't bleed onto taskbar
-            if (isMaximized)
+            else if (isMaximized)
             {
                 bounds = screen.WorkingArea;
             }
@@ -279,12 +285,34 @@ namespace AntigravitySplashLauncher
         }
 
         // §3.2 & W5: Resolve initial window placement (physical pixels)
-        public static InitialWindowPlacement ResolveInitialPlacement(SplashConfig cfg, StateData state)
+        public static InitialWindowPlacement ResolveInitialPlacement(SplashConfig cfg, StateData state, bool isPreview = false, string targetExePath = "")
         {
             string mode = (cfg != null && cfg.Window != null) ? cfg.Window.Mode : "matchApp";
 
+            // Tier 0: In preview mode, probe live running Antigravity main window first so full-screen/monitor changes take effect immediately
+            InitialWindowPlacement predicted = null;
+            if (isPreview && !string.IsNullOrEmpty(targetExePath))
+            {
+                AppWindowInfo live = FindAntigravityMainWindow(targetExePath);
+                if (live != null)
+                {
+                    predicted = new InitialWindowPlacement
+                    {
+                        Bounds = live.Bounds,
+                        IsMaximized = live.IsMaximized,
+                        IsFullScreen = live.IsFullScreen,
+                        Source = live.IsFullScreen
+                            ? "live-preview(fullscreen)"
+                            : (live.IsMaximized ? "live-preview(maximized)" : "live-preview")
+                    };
+                }
+            }
+
             // Try to find Antigravity's predicted bounds first (used both for matchApp and W5 fullscreen target monitor)
-            InitialWindowPlacement predicted = TryResolveFromStateCache(state);
+            if (predicted == null)
+            {
+                predicted = TryResolveFromStateCache(state);
+            }
             if (predicted == null)
             {
                 predicted = TryResolveFromAntigravityFiles();

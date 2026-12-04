@@ -43,7 +43,7 @@ New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
 try {
   $topFiles = @(
     'VERSION', 'CHANGELOG.md', 'README.md',
-    'splash-config.default.json', 'config.schema.json',
+    'splash-config.default.json', 'config.schema.json', 'bundle-manifest.json',
     '一键安装.bat', '一键卸载.bat',
     'AntigravitySplash.exe', 'AntigravitySplashMcp.exe'
   )

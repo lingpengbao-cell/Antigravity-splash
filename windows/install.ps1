@@ -28,7 +28,7 @@ $ErrorActionPreference = 'Stop'
 
 $rootDir = Split-Path -Parent $PSScriptRoot
 $versionFile = Join-Path $rootDir 'VERSION'
-$sourceVersion = if (Test-Path $versionFile) { (Get-Content -Raw -Encoding UTF8 $versionFile).Trim() } else { '3.0.3' }
+$sourceVersion = if (Test-Path $versionFile) { (Get-Content -Raw -Encoding UTF8 $versionFile).Trim() } else { '3.0.4' }
 
 $dataDir = Join-Path $env:LOCALAPPDATA 'AntigravitySplash'
 $runtimeDir = Join-Path $dataDir 'app'

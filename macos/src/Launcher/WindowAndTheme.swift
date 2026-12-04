@@ -170,7 +170,8 @@ enum MacAppLocator {
                 let winNum = (item[kCGWindowNumber as String] as? NSNumber)?.intValue ?? 0
                 let nsRect = cgRectToNSRect(cgRect)
                 let screen = bestMatchingScreen(for: nsRect) ?? NSScreen.main ?? NSScreen.screens.first
-                let isFull = screen.map { rectsClose(nsRect, $0.frame, tolerance: 4) } ?? false
+                let isFull = screen.map { isWindowFullScreen(nsRect, on: $0) } ?? false
+                let effectiveNSRect = (isFull ? screen?.frame : nil) ?? nsRect
                 let isMax = !isFull && (screen.map { rectsClose(nsRect, $0.visibleFrame, tolerance: 8) } ?? false)
                 let monId = screen.map { screenIdentifier($0) } ?? ""
 
@@ -178,7 +179,7 @@ enum MacAppLocator {
                     windowNumber: winNum,
                     ownerPID: pid,
                     cgRect: cgRect,
-                    nsRect: nsRect,
+                    nsRect: effectiveNSRect,
                     isMaximized: isMax,
                     isFullScreen: isFull,
                     monitorId: monId
@@ -202,13 +203,14 @@ enum MacAppLocator {
 
             let nsRect = cgRectToNSRect(cgRect)
             let screen = bestMatchingScreen(for: nsRect) ?? NSScreen.main ?? NSScreen.screens.first
-            let isFull = screen.map { rectsClose(nsRect, $0.frame, tolerance: 4) } ?? false
+            let isFull = screen.map { isWindowFullScreen(nsRect, on: $0) } ?? false
+            let effectiveNSRect = (isFull ? screen?.frame : nil) ?? nsRect
             let isMax = !isFull && (screen.map { rectsClose(nsRect, $0.visibleFrame, tolerance: 8) } ?? false)
             return DetectedMacWindow(
                 windowNumber: num,
                 ownerPID: pid,
                 cgRect: cgRect,
-                nsRect: nsRect,
+                nsRect: effectiveNSRect,
                 isMaximized: isMax,
                 isFullScreen: isFull,
                 monitorId: screen.map { screenIdentifier($0) } ?? ""
@@ -229,9 +231,24 @@ enum MacAppLocator {
         }
     }
 
-    // §3.2: 3-tier initial placement in AppKit coordinates
-    static func resolveInitialPlacement(config: SplashConfig, state: StateData) -> InitialMacPlacement {
-        let predicted = resolveFromStateCache(state) ?? resolveFromAntigravityFiles()
+    // §3.2: Tier 0 (live preview window) + 3-tier initial placement in AppKit coordinates
+    static func resolveInitialPlacement(config: SplashConfig, state: StateData, isPreview: Bool = false, targetBundleId: String = "") -> InitialMacPlacement {
+        var livePlacement: InitialMacPlacement? = nil
+        if isPreview {
+            let bid = targetBundleId.isEmpty ? resolveTargetBundleId(config: config) : targetBundleId
+            if let live = findAntigravityMainWindow(bundleId: bid) {
+                let matched = bestMatchingScreen(for: live.nsRect) ?? NSScreen.main ?? NSScreen.screens.first
+                if live.isFullScreen, let scr = matched {
+                    livePlacement = InitialMacPlacement(nsRect: scr.frame, isMaximized: false, isFullScreen: true, source: "live-preview(fullscreen)")
+                } else if live.isMaximized, let scr = matched {
+                    livePlacement = InitialMacPlacement(nsRect: scr.visibleFrame, isMaximized: true, isFullScreen: false, source: "live-preview(maximized)")
+                } else {
+                    livePlacement = InitialMacPlacement(nsRect: live.nsRect, isMaximized: false, isFullScreen: false, source: "live-preview")
+                }
+            }
+        }
+
+        let predicted = livePlacement ?? resolveFromStateCache(state) ?? resolveFromAntigravityFiles()
 
         if config.windowMode.caseInsensitiveCompare("fullscreen") == .orderedSame {
             let screen = predicted.flatMap { bestMatchingScreen(for: $0.nsRect) }
@@ -387,6 +404,28 @@ enum MacAppLocator {
             return "display-\(num.uint32Value)"
         }
         return ""
+    }
+
+    private static func isWindowFullScreen(_ nsRect: NSRect, on screen: NSScreen) -> Bool {
+        if rectsClose(nsRect, screen.frame, tolerance: 4) {
+            return true
+        }
+        // macOS Notch displays: native full-screen Space window height may exclude safeAreaInsets.top
+        if #available(macOS 12.0, *) {
+            let topInset = screen.safeAreaInsets.top
+            if topInset > 0 {
+                let notchAwareFrame = NSRect(
+                    x: screen.frame.minX,
+                    y: screen.frame.minY,
+                    width: screen.frame.width,
+                    height: screen.frame.height - topInset
+                )
+                if rectsClose(nsRect, notchAwareFrame, tolerance: 4) {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     private static func rectsClose(_ a: NSRect, _ b: NSRect, tolerance: CGFloat) -> Bool {

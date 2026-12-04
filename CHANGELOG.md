@@ -2,6 +2,26 @@
 
 All notable changes to `antigravity-splash` are documented in this file.
 
+## [3.0.4] - 2026-12-04
+
+### Added
+- **Dual-Repository Automatic Bundle Release Pipeline**:
+  - Added centralized animations source config (`tools/animations-source.json`), quality-gate validator (`tools/validate-animations.py`), and cross-platform local sync scripts (`tools/sync-animations.sh`, `tools/sync-animations.ps1`) that validate manifest schema, `apiVersion` / `minRuntime` compatibility, duplicate IDs, and asset integrity before bundling, while keeping `git status` clean via `.gitignore`.
+  - Upgraded `.github/workflows/release.yml` into a 4-stage pipeline (`prepare-bundle` → `build-macos` & `build-windows` → `publish-release`) supporting `v*` tag releases, `workflow_dispatch` (custom `animations_ref`, `release_tag`, `prerelease`), and `repository_dispatch` (`animations-updated` draft releases), automatically generating `bundle-manifest.json`, `SHA256SUMS.txt`, and a built-in animations table in GitHub Release Notes.
+  - Added `docs/release.md` documenting Private animations repo Secret setup, local sync, and release workflows.
+
+### Changed
+- **Built-in Animation Split & Skip-Hint Cleanup**:
+  - Migrated `antigravity` (`v1.0.1`) and `gemini-hello` (`v1.0.1`) to the dedicated animations repository (`Antigravity-splash-anime`) with `"ui": { "showSkipHint": false }` to hide the "点击、Esc 或空格跳过" hint text while keeping click/Esc/Space skip interaction intact.
+  - Plugin repository Git history now retains only `pulse-dots` (keeping `"showSkipHint": true`) and `_template`; updated macOS and Windows selection fallback priority to `active → gemini-hello (if present) → pulse-dots → first valid`, and Windows inline fallback to `pulse-dots`.
+  - Set `.ag-skip-hint` to `display: none` by default in `assets/runtime/runtime.css` (and explicit `block`/`none` toggle in `assets/runtime/runtime.js`) to eliminate any initial flash of skip-hint text.
+
+### Fixed
+- **Full-Screen Preview & Multi-Window State Adaptation (macOS & Windows)**:
+  - **macOS**: Overrode `SplashWindow.constrainFrameRect` so borderless full-screen splash windows are no longer clipped back to `visibleFrame` (fixing Dock/Menu Bar gap); added Tier 0 live Antigravity window detection in preview mode; upgraded full-screen `matchApp` windows to `.screenSaver` level with `[.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]`; added Notch `safeAreaInsets.top`-aware full-screen detection; fixed CG/AppKit coordinate conversion and `monitorId` persistence in `state.lastWindowBounds`; added display-change frame sync.
+  - **Windows**: Added Tier 0 live Antigravity window detection in preview mode; checked full-screen physical bounds before `IsZoomed` so maximized-then-F11 windows cover the taskbar cleanly; enforced `SetWindowPos(HWND_TOPMOST, ...)` on full-screen `SplashForm` show.
+  - **Runtime**: Added `ResizeObserver` on `#ag-splash-overlay` with immediate frame re-render for 1-frame HiDPI/viewport responsiveness during dynamic resizes and full-screen transitions.
+
 ## [3.0.3] - 2026-12-04
 
 ### Fixed

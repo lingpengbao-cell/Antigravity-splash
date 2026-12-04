@@ -80,6 +80,8 @@ namespace AntigravitySplashLauncher
             {
                 if (a.Id == "gemini-hello" && b.Id != "gemini-hello") return -1;
                 if (b.Id == "gemini-hello" && a.Id != "gemini-hello") return 1;
+                if (a.Id == "pulse-dots" && b.Id != "pulse-dots") return -1;
+                if (b.Id == "pulse-dots" && a.Id != "pulse-dots") return 1;
                 int s = string.Compare(a.Source, b.Source, StringComparison.Ordinal);
                 if (s != 0) return s;
                 return string.Compare(a.Id, b.Id, StringComparison.Ordinal);
@@ -388,7 +390,9 @@ namespace AntigravitySplashLauncher
                 }
             }
 
-            AnimationInfo fallback = byId.ContainsKey("gemini-hello") ? byId["gemini-hello"] : (valid.Count > 0 ? valid[0] : null);
+            AnimationInfo fallback = byId.ContainsKey("gemini-hello")
+                ? byId["gemini-hello"]
+                : (byId.ContainsKey("pulse-dots") ? byId["pulse-dots"] : (valid.Count > 0 ? valid[0] : null));
             if (valid.Count == 0) return null;
 
             // CLI --animation <id> overrides everything

@@ -2,7 +2,7 @@
   'use strict';
 
   var SDK = window.McpExtApps;
-  var app = new SDK.App({ name: 'AntigravitySplashManager', version: '3.0.3' }, {});
+  var app = new SDK.App({ name: 'AntigravitySplashManager', version: '3.0.4' }, {});
 
   // State
   var state = {
@@ -202,7 +202,7 @@
   function renderOverview() {
     var ov = state.overview;
     if (!ov) return;
-    document.getElementById('hdr-ver').textContent = 'v' + ((ov.versions && ov.versions.runtime) || '3.0.3');
+    document.getElementById('hdr-ver').textContent = 'v' + ((ov.versions && ov.versions.runtime) || '3.0.4');
 
     var lr = ov.lastRun;
     var sc = ov.shortcuts || {};

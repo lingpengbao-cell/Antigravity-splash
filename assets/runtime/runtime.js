@@ -189,7 +189,7 @@
     var replayBtn = opts.replayBtn || document.getElementById('ag-browser-replay');
     var g = canvas.getContext('2d');
 
-    var appVersion = (typeof injected.version === 'string' && injected.version) ? injected.version : '3.0.3';
+    var appVersion = (typeof injected.version === 'string' && injected.version) ? injected.version : '3.0.4';
     var locale = (typeof injected.locale === 'string' && injected.locale) ? injected.locale : (navigator.language || 'zh-CN');
 
     var runtimeTimings = Object.assign({
@@ -555,7 +555,7 @@
 
         var showSkipHint = !(manifest.ui && manifest.ui.showSkipHint === false);
         if (skipHint) {
-          skipHint.style.display = showSkipHint ? '' : 'none';
+          skipHint.style.display = showSkipHint ? 'block' : 'none';
           skipHint.style.opacity = '1';
         }
 
@@ -869,7 +869,23 @@
 
     // Bind events in production mode
     if (!isDevHarness) {
-      global.addEventListener('resize', function () { resize(); });
+      var handleViewportResize = function () {
+        resize();
+        if (currentDef && currentCtx && !finished) {
+          var br = (phase === 'wait')
+            ? Math.sin((waitMs / Math.max(200, runtimeTimings.breathPeriodMs)) * Math.PI * 2)
+            : 0;
+          var frame = buildFrame(timelineT, clockMs, 16.67, phase, phaseT, 0, exitP, waitMs, br);
+          renderFrameObject(frame);
+        }
+      };
+      global.addEventListener('resize', handleViewportResize);
+      if (typeof global.ResizeObserver === 'function' && overlay) {
+        try {
+          var ro = new global.ResizeObserver(function () { handleViewportResize(); });
+          ro.observe(overlay);
+        } catch (_) {}
+      }
       global.addEventListener('keydown', function (e) {
         if (e.key === 'Escape' || e.key === ' ') {
           e.preventDefault();

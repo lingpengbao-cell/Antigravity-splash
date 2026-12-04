@@ -44,6 +44,7 @@ html, body {
 }
 
 .ag-skip-hint {
+  display: none;
   position: absolute;
   bottom: 28px;
   left: 50%;
