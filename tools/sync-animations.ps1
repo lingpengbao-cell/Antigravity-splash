@@ -84,14 +84,24 @@ try {
       "https://github.com/$repoSlug.git"
     }
     Write-Host "==> 正在从远程拉取动画仓库 $repoSlug ($targetRef)..."
-    & git clone --depth 1 --branch $targetRef $cloneUrl $tmpClone 2>$null
-    if ($LASTEXITCODE -ne 0) {
-      & git clone --depth 1 $cloneUrl $tmpClone
-      & git -C $tmpClone fetch --depth 1 origin $targetRef
-      & git -C $tmpClone checkout FETCH_HEAD
+    $prevEap = $ErrorActionPreference
+    try {
+      $ErrorActionPreference = 'Continue'
+      & git clone --quiet --depth 1 --branch $targetRef $cloneUrl $tmpClone 2>$null
+      if ($LASTEXITCODE -ne 0) {
+        if (Test-Path $tmpClone) { Remove-Item -Path $tmpClone -Recurse -Force -ErrorAction SilentlyContinue }
+        & git clone --quiet --depth 1 $cloneUrl $tmpClone 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "克隆动画仓库失败：$repoSlug" }
+        & git -C $tmpClone fetch --quiet --depth 1 origin $targetRef 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "拉取动画仓库引用失败：$targetRef" }
+        & git -C $tmpClone checkout --quiet FETCH_HEAD 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "检出动画仓库引用失败：$targetRef" }
+      }
+      $animeSha = (& git -C $tmpClone rev-parse HEAD 2>$null).Trim()
+    } finally {
+      $ErrorActionPreference = $prevEap
     }
     $Source = $tmpClone
-    $animeSha = (& git -C $Source rev-parse HEAD).Trim()
   }
 
   $pluginSha = 'local'
@@ -100,10 +110,24 @@ try {
     if ($LASTEXITCODE -eq 0 -and $pOut) { $pluginSha = $pOut.Trim() }
   } catch { }
 
-  $pyCmd = Get-Command python3 -ErrorAction SilentlyContinue
-  if (-not $pyCmd) { $pyCmd = Get-Command python -ErrorAction SilentlyContinue }
+  $pyExe = $null
+  foreach ($candName in @('python3', 'python')) {
+    $cmds = @(Get-Command $candName -CommandType Application -All -ErrorAction SilentlyContinue)
+    foreach ($c in $cmds) {
+      if ([string]::IsNullOrWhiteSpace($c.Source)) { continue }
+      if ($c.Source -match '[\\/]Microsoft[\\/]WindowsApps[\\/]') { continue }
+      try {
+        $verOut = & $c.Source --version 2>&1
+        if ($LASTEXITCODE -eq 0 -and ("$verOut" -match 'Python\s+3\.')) {
+          $pyExe = $c.Source
+          break
+        }
+      } catch { }
+    }
+    if ($pyExe) { break }
+  }
 
-  if ($pyCmd) {
+  if ($pyExe) {
     $pyArgs = @(
       $validatorPy,
       '--plugin-root', $rootDir,
@@ -113,15 +137,15 @@ try {
       '--anime-sha', $animeSha
     )
     if ($ValidateOnly) {
-      & $pyCmd.Source @pyArgs
+      & $pyExe @pyArgs
       if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       exit 0
     }
-    $packPaths = & $pyCmd.Source @pyArgs '--print-ids'
+    $packPaths = & $pyExe @pyArgs '--print-ids'
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     Clear-ExternalAnimations
-    & $pyCmd.Source @pyArgs '--write-manifest' $manifestOut | Out-Null
+    & $pyExe @pyArgs '--write-manifest' $manifestOut | Out-Null
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     $count = 0
