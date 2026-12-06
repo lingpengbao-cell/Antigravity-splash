@@ -148,10 +148,16 @@ enum MacAppLocator {
     }
 
     // §4.1: CGWindowListCopyWindowInfo without reading window name (no Screen Recording permission required)
-    static func findAntigravityMainWindow(bundleId: String) -> DetectedMacWindow? {
-        let apps = runningAntigravityApps(bundleId: bundleId)
-        guard !apps.isEmpty else { return nil }
-        let pids = Set(apps.map { $0.processIdentifier })
+    static func findAntigravityMainWindow(bundleId: String, preferredPID: pid_t? = nil) -> DetectedMacWindow? {
+        let pids: Set<pid_t>
+        if let pid = preferredPID, pid > 0,
+           let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated,
+           bundleId.isEmpty || app.bundleIdentifier?.caseInsensitiveCompare(bundleId) == .orderedSame {
+            pids = [pid]
+        } else {
+            pids = Set(runningAntigravityApps(bundleId: bundleId).map { $0.processIdentifier })
+        }
+        guard !pids.isEmpty else { return nil }
 
         guard let infoList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return nil

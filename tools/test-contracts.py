@@ -143,6 +143,13 @@ def test_backend(backend: Backend, data: Path, worker: list[str] | None, skip_lo
     error_code(call("splash_update_config", {"patch": {"enabled": False}}), "CONFIG_IO_ERROR")
     assert config.read_bytes() == original
     backup.rmdir()
+    if os.name == "posix" and os.geteuid() != 0:
+        data.chmod(0o500)
+        try:
+            error_code(call("splash_update_config", {"patch": {"enabled": False}}), "CONFIG_IO_ERROR")
+            assert config.read_bytes() == original and not backup.exists()
+        finally:
+            data.chmod(0o700)
     print("MCP and config transactions passed")
 
     if worker and not skip_locks:
@@ -206,15 +213,35 @@ def test_backend(backend: Backend, data: Path, worker: list[str] | None, skip_lo
     print("Stats, quarantine reset and redacted diagnostic archives passed")
 
 
+def test_missing_host(launcher: list[str], data: Path) -> None:
+    data.mkdir()
+    missing_host = data / "missing" / "Antigravity.exe"
+    config = data / "splash-config.json"
+    config.write_text(json.dumps({"configVersion": 3, "app": {"windowsExePath": str(missing_host)}}))
+    original = config.read_bytes()
+    result = subprocess.run(launcher, env=dict(os.environ, AG_SPLASH_DATA_DIR=str(data)),
+                            capture_output=True, timeout=10)
+    assert result.returncode == 1, result
+    log = (data / "logs/last-run.log").read_text(encoding="utf-8-sig")
+    assert "Could not start Antigravity at" in log and str(missing_host) in log, log
+    assert config.read_bytes() == original
+    assert not (data / "state.json").exists() and not (data / "logs/runs.jsonl").exists()
+    assert not (data / "WebView2").exists()
+    print("Missing host skipped WebView initialization and preserved user configuration")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--mcp", nargs="+")
+    parser.add_argument("--launcher", nargs="+", help="Verify a Windows launcher rejects a missing host")
     parser.add_argument("--state-worker", nargs="+")
     parser.add_argument("--skip-locks", action="store_true", help="Use for Mono outside Windows")
     parser.add_argument("--check-repair-timeout", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="splash-contract-") as temp:
         data = Path(temp) / "data"
+        if args.launcher:
+            test_missing_host(args.launcher, Path(temp) / "missing-host-data")
         if args.mcp:
             backend = Backend(args.mcp, data)
             if args.check_repair_timeout:
@@ -230,7 +257,7 @@ def main() -> None:
                 print("Hung repair process timed out and MCP remained responsive")
             else:
                 test_backend(backend, data, args.state_worker, args.skip_locks)
-        else:
+        elif not args.launcher:
             test_manifests(data)
 
 

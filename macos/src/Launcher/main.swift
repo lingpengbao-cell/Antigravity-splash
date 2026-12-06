@@ -101,6 +101,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var appReadyMs: Int = -1
     private var shouldIncrementPlayCount: Bool = false
     private var splashLockFd: Int32 = -1
+    private var targetPID: pid_t?
+    private var entryURL: URL {
+        // Both paths are fixed runtime resources.
+        URL(string: cli.devMode ? "agsplash://assets/runtime/dev.html" : "agsplash://assets/runtime/host.html")!
+    }
+
+    private enum SplashLock: Equatable {
+        case acquired
+        case busy
+        case unavailable
+    }
 
     init(cli: CliOptions, config: SplashConfig, state: StateData, startTime: UInt64) {
         self.cli = cli
@@ -108,24 +119,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         self.state = state
         self.startTime = startTime
         self.targetBundleId = MacAppLocator.resolveTargetBundleId(config: config)
+        self.targetPID = cli.targetPid
         super.init()
     }
 
     private var elapsedMs: Int { Int((DispatchTime.now().uptimeNanoseconds - startTime) / 1_000_000) }
 
-    private func acquireSplashLock() -> Bool {
+    private func acquireSplashLock() -> SplashLock {
         try? FileManager.default.createDirectory(at: SplashPaths.dataDir, withIntermediateDirectories: true)
         let fd = open(SplashPaths.splashLockURL.path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard fd >= 0 else {
-            SplashLogger.shared.warn("Could not open splash lock; skipping overlay.")
-            return false
+            SplashLogger.shared.warn("Could not open splash lock (errno=\(errno)); skipping overlay.")
+            return .unavailable
         }
         if flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            let code = errno
             close(fd)
-            return false
+            if code == EWOULDBLOCK { return .busy }
+            SplashLogger.shared.warn("Could not acquire splash lock (errno=\(code)); skipping overlay.")
+            return .unavailable
         }
         splashLockFd = fd
-        return true
+        return .acquired
     }
 
     private func releaseSplashLock() {
@@ -148,12 +163,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             shouldPlay = config.enabled && (!config.coldStartOnly || !alreadyRunning)
         }
 
+        let lock = shouldPlay && !cli.devMode ? acquireSplashLock() : .acquired
+        let canShowOverlay = shouldPlay && lock == .acquired
         if !isNonLaunch && !cli.fromAgent {
             let appURL = MacAppLocator.resolveTargetAppURL(config: config)
             let options = NSWorkspace.OpenConfiguration()
-            options.activates = !shouldPlay
+            options.activates = !shouldPlay || lock == .unavailable
             options.arguments = cli.forwardArgs
-            NSWorkspace.shared.openApplication(at: appURL, configuration: options) { [weak self] _, error in
+            NSWorkspace.shared.openApplication(at: appURL, configuration: options) { [weak self] app, error in
                 DispatchQueue.main.async {
                     guard let self = self else { return }
                     if let error = error {
@@ -161,18 +178,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                         NSApp.terminate(nil)
                         return
                     }
+                    self.targetPID = app?.processIdentifier
                     self.hostLaunchMs = self.elapsedMs
-                    self.startOverlayIfNeeded(shouldPlay, nonLaunch: false)
+                    self.startOverlayIfNeeded(canShowOverlay, nonLaunch: false)
                 }
             }
         } else {
-            startOverlayIfNeeded(shouldPlay, nonLaunch: isNonLaunch)
+            startOverlayIfNeeded(canShowOverlay, nonLaunch: isNonLaunch)
         }
     }
 
     private func startOverlayIfNeeded(_ shouldPlay: Bool, nonLaunch: Bool) {
-        guard shouldPlay, (cli.devMode || acquireSplashLock()) else {
-            releaseSplashLock()
+        guard shouldPlay else {
             NSApp.terminate(nil)
             return
         }
@@ -183,6 +200,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             cliOverride: cli.animationOverride, previewMode: nonLaunch)
         guard let selected = selectedOpt else {
             SplashLogger.shared.error("No valid animations found.")
+            if !nonLaunch { releaseInput() }
             NSApp.terminate(nil)
             return
         }
@@ -293,7 +311,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             forMainFrameOnly: true))
 
         try? FileManager.default.createDirectory(at: SplashPaths.userAnimationsDir, withIntermediateDirectories: true)
-        let handler = AgSplashSchemeHandler(assetsRoot: SplashPaths.assetsDir, userRoot: SplashPaths.userAnimationsDir)
+        let handler = AgSplashSchemeHandler(assetsRoot: SplashPaths.assetsDir, userRoot: SplashPaths.userAnimationsDir, entryURL: entryURL)
         self.schemeHandler = handler
 
         let webCfg = WKWebViewConfiguration()
@@ -315,10 +333,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         self.webView = wv
 
         if !isDev { startTimers() }
-        let entry = isDev ? "agsplash://assets/runtime/dev.html" : "agsplash://assets/runtime/host.html"
-        if let url = URL(string: entry) {
-            wv.load(URLRequest(url: url))
-        }
+        wv.load(URLRequest(url: entryURL))
     }
 
     private func safeAreaInsets(for window: NSWindow) -> [String: CGFloat] {
@@ -393,11 +408,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     private func pollReadiness() {
         guard !finished && !fadeStarted else { return }
-        if hostLaunchMs < 0, let pid = cli.targetPid,
+        if hostLaunchMs < 0, let pid = targetPID,
            NSRunningApplication(processIdentifier: pid)?.isFinishedLaunching == true {
             hostLaunchMs = elapsedMs
         }
-        guard let found = MacAppLocator.findAntigravityMainWindow(bundleId: targetBundleId) else {
+        guard let found = MacAppLocator.findAntigravityMainWindow(bundleId: targetBundleId, preferredPID: targetPID) else {
             candidateWinNum = nil; candidateFirstSeen = nil; return
         }
         if candidateWinNum != found.windowNumber {
@@ -478,7 +493,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         window?.ignoresMouseEvents = true
         clickThroughMs = elapsedMs
         if !cli.previewMode && !cli.devMode {
-            MacAppLocator.focusAntigravity(detectedPID: readyWindow?.ownerPID ?? cli.targetPid, bundleId: targetBundleId)
+            MacAppLocator.focusAntigravity(detectedPID: readyWindow?.ownerPID ?? targetPID, bundleId: targetBundleId)
         }
     }
 
@@ -567,9 +582,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         let url = action.request.url
-        let entry = cli.devMode ? "/runtime/dev.html" : "/runtime/host.html"
-        let allowed = action.targetFrame?.isMainFrame == true && url?.scheme == "agsplash" &&
-            url?.host == "assets" && url?.path == entry
+        let allowed = action.targetFrame?.isMainFrame == true && url == entryURL
         decisionHandler(allowed ? .allow : .cancel)
     }
 
@@ -626,8 +639,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             do {
                 try StateStore.update { state in
                     if let package = selectedAnimation {
-                        if let reason = failedPackageReason { state.recordFailure(package, digest: selectedDigest, reason: reason) }
-                        else if firstFrameSeen && actualAnimationId == package.id && exitReason == "completed" {
+                        if let reason = failedPackageReason, exitReason != "skipped", exitReason != "app-timeout" {
+                            state.recordFailure(package, digest: selectedDigest, reason: reason)
+                        } else if firstFrameSeen && actualAnimationId == package.id && exitReason == "completed" {
                             state.clearFailure(package, digest: selectedDigest)
                         }
                     }

@@ -864,7 +864,6 @@ namespace AntigravitySplashLauncher
                 {
                     int durationMs = ReadInt(msg, "durationMs", 280);
                     string easing = ReadStr(msg, "easing", "easeOutCubic");
-                    EnableClickThrough();
                     string reason = ReadExitReason(msg);
                     if (reason == null) break;
                     RunResult.ExitReason = reason;

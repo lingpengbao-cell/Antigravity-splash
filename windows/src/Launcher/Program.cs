@@ -372,7 +372,8 @@ namespace AntigravitySplashLauncher
                 {
                     StateStore.Update(state =>
                     {
-                        if (!string.IsNullOrEmpty(result.FailedPackageReason))
+                        if (!string.IsNullOrEmpty(result.FailedPackageReason) &&
+                            result.ExitReason != "skipped" && result.ExitReason != "app-timeout")
                             state.RecordFailure(selected, selectedDigest, result.FailedPackageReason);
                         else if (result.FirstFrameMs >= 0 && result.ExitReason == "completed" && actualAnimId == selected.Id &&
                                  state.MatchingFailure(selected, selectedDigest) != null)

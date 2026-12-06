@@ -57,7 +57,7 @@ jobs:
           $worker = Join-Path $env:RUNNER_TEMP 'StateWorker.exe'
           & $compiler /nologo /platform:x64 /r:System.Web.Extensions.dll "/out:$worker" @sources tools\test-support\StateWorker.cs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tools/test-contracts.py --mcp "$PWD\AntigravitySplashMcp.exe" --state-worker $worker
+          python tools/test-contracts.py --mcp "$PWD\AntigravitySplashMcp.exe" --state-worker $worker --launcher "$PWD\AntigravitySplash.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Check hung PowerShell repair process

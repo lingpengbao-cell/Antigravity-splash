@@ -4,13 +4,15 @@ import WebKit
 final class AgSplashSchemeHandler: NSObject, WKURLSchemeHandler {
     private let assetsRoot: URL
     private let userRoot: URL
+    private let entryURL: URL
     private let readQueue = DispatchQueue(label: "local.antigravity.splash.resources", qos: .userInitiated)
     private var pending: [ObjectIdentifier: UUID] = [:]
     private static let assetLimit = 10 * 1024 * 1024
 
-    init(assetsRoot: URL, userRoot: URL) {
+    init(assetsRoot: URL, userRoot: URL, entryURL: URL) {
         self.assetsRoot = assetsRoot.resolvingSymlinksInPath().standardizedFileURL
         self.userRoot = userRoot.resolvingSymlinksInPath().standardizedFileURL
+        self.entryURL = entryURL
         super.init()
     }
 
@@ -24,6 +26,12 @@ final class AgSplashSchemeHandler: NSObject, WKURLSchemeHandler {
             let (status, type, data) = self.read(url)
             DispatchQueue.main.async { [weak self] in
                 guard let self = self, self.pending[key] == token else { return }
+                // Fail the entry navigation explicitly. HTTP-style errors remain visible to asset fetches.
+                if url == self.entryURL && (status >= 400 || data.isEmpty) {
+                    self.pending.removeValue(forKey: key)
+                    self.fail(task, code: status >= 400 ? status : 500)
+                    return
+                }
                 guard let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1",
                     headerFields: ["Content-Type": type, "Content-Length": String(data.count),
                                    "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store"]) else {
