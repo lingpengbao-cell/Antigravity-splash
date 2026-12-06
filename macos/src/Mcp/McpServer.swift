@@ -186,9 +186,10 @@ private func exportDiagnostics(redact: Bool) -> [String: Any] {
     let fm = FileManager.default
     let id = UUID().uuidString
     let stage = SplashPaths.diagnosticsDir.appendingPathComponent(".staging-" + id, isDirectory: true)
-    let temporary = SplashPaths.diagnosticsDir.appendingPathComponent(".diag-" + id + ".zip")
+    // zip can create an intermediate file beside its output. Keep both in the per-export directory.
+    let temporary = stage.appendingPathComponent("archive.zip")
     let output = SplashPaths.diagnosticsDir.appendingPathComponent("diag-" + id + ".zip")
-    defer { try? fm.removeItem(at: stage); try? fm.removeItem(at: temporary) }
+    defer { try? fm.removeItem(at: stage) }
     do {
         try fm.createDirectory(at: stage, withIntermediateDirectories: true)
         let candidates = [SplashPaths.userConfigURL, SplashPaths.stateURL, SplashPaths.installInfoURL,

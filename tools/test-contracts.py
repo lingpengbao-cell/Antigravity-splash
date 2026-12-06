@@ -9,8 +9,10 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 import zipfile
 
@@ -230,6 +232,61 @@ def test_missing_host(launcher: list[str], data: Path) -> None:
     print("Missing host skipped WebView initialization and preserved user configuration")
 
 
+
+def test_hung_zip(backend: Backend, data: Path) -> None:
+    logs = data / "logs"
+    logs.mkdir(parents=True)
+    # Give the real zip process enough input to stop it before it exits.
+    (logs / "last-run.log").write_text(os.urandom(16 * 1024 * 1024).hex(), encoding="ascii")
+    requests = [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+         "params": {"name": "splash_export_diagnostics", "arguments": {"redact": False}}},
+        {"jsonrpc": "2.0", "id": 2, "method": "ping"},
+    ]
+    child = None
+    with subprocess.Popen(backend.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          encoding="utf-8", env=backend.env) as process:
+        try:
+            process.stdin.write("".join(json.dumps(request) + "\n" for request in requests))
+            process.stdin.flush()
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline and process.poll() is None:
+                pids = subprocess.run(["pgrep", "-P", str(process.pid), "-x", "zip"], text=True,
+                                      capture_output=True).stdout.split()
+                if pids:
+                    assert len(pids) == 1, pids
+                    candidate = int(pids[0])
+                    try:
+                        os.kill(candidate, signal.SIGSTOP)
+                    except ProcessLookupError:
+                        continue
+                    child = candidate
+                    break
+                time.sleep(0.01)
+            assert child is not None, "Export never started the zip child"
+            stdout, stderr = process.communicate(timeout=20)
+            assert process.returncode == 0, stderr
+            export, ping = map(json.loads, stdout.splitlines())
+            error_code(export["result"], "PROCESS_TIMEOUT")
+            assert ping == {"jsonrpc": "2.0", "id": 2, "result": {}}
+            assert list((data / "diagnostics").iterdir()) == [], "Timed out export left temporary files"
+            try:
+                os.kill(child, 0)
+            except ProcessLookupError:
+                child = None
+            else:
+                raise AssertionError("Timed out zip was not reaped")
+        finally:
+            if child is not None:
+                try:
+                    os.kill(child, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            if process.poll() is None:
+                process.kill()
+    print("Hung zip was reaped, partial diagnostics were cleaned, and MCP answered the next request")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--mcp", nargs="+")
@@ -237,6 +294,7 @@ def main() -> None:
     parser.add_argument("--state-worker", nargs="+")
     parser.add_argument("--skip-locks", action="store_true", help="Use for Mono outside Windows")
     parser.add_argument("--check-repair-timeout", action="store_true")
+    parser.add_argument("--check-zip-timeout", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="splash-contract-") as temp:
         data = Path(temp) / "data"
@@ -255,6 +313,8 @@ def main() -> None:
                 error_code(repair["result"], "PROCESS_TIMEOUT")
                 assert ping == {"jsonrpc": "2.0", "id": 2, "result": {}}
                 print("Hung repair process timed out and MCP remained responsive")
+            elif args.check_zip_timeout:
+                test_hung_zip(backend, data)
             else:
                 test_backend(backend, data, args.state_worker, args.skip_locks)
         elif not args.launcher:

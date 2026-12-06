@@ -236,7 +236,8 @@
     var buttonOnly = false;
     var pixelBudget = 2560 * 1440 * 1.5;
     var layers = [];
-    var lib = global.AGSplashLib.createLib(function () { return size; }, layers);
+    var requestedDpr = 1;
+    var lib = global.AGSplashLib.createLib(function () { return size; }, layers, syncDrawingSurfaces);
 
     var currentSpec = null;
     var currentDef = null;
@@ -285,21 +286,29 @@
     function resize(customW, customH, customDpr) {
       var w = customW !== undefined ? Math.max(1, Math.floor(customW)) : Math.max(1, (overlay ? overlay.clientWidth : global.innerWidth) || global.innerWidth);
       var h = customH !== undefined ? Math.max(1, Math.floor(customH)) : Math.max(1, (overlay ? overlay.clientHeight : global.innerHeight) || global.innerHeight);
-      var dpr = customDpr !== undefined ? customDpr : Math.min(global.devicePixelRatio || 1, 2);
-      dpr = Math.min(dpr, Math.sqrt(pixelBudget / (w * h)));
+      requestedDpr = customDpr !== undefined ? customDpr : Math.min(global.devicePixelRatio || 1, 2);
       if (skipHint) skipHint.style.bottom = (28 + safeArea.bottom) + 'px';
       size.width = w;
       size.height = h;
-      size.dpr = dpr;
-      canvas.width = Math.max(1, Math.floor(w * dpr));
-      canvas.height = Math.max(1, Math.floor(h * dpr));
-      g.setTransform(dpr, 0, 0, dpr, 0, 0);
-      for (var i = 0; i < layers.length; i++) {
-        layers[i]._sync();
-      }
+      syncDrawingSurfaces();
       if (currentDef && typeof currentDef.resize === 'function' && currentCtx && (firstFramePosted || isDevHarness)) {
-        try { currentDef.resize({ width: w, height: h, dpr: dpr, safeArea: safeArea }, currentCtx); } catch (_) {}
+        try { currentDef.resize({ width: w, height: h, dpr: size.dpr, safeArea: safeArea }, currentCtx); } catch (_) {}
       }
+    }
+
+    function syncDrawingSurfaces() {
+      // Each offscreen layer draws at the same logical size with its own relative scale.
+      var areaFactor = 1; // Main canvas.
+      for (var i = 0; i < layers.length; i++) areaFactor += layers[i].scale * layers[i].scale;
+      var dpr = Math.min(requestedDpr, Math.sqrt(pixelBudget / (size.width * size.height * areaFactor)));
+      var width = Math.max(1, Math.floor(size.width * dpr));
+      var height = Math.max(1, Math.floor(size.height * dpr));
+      var transformChanged = size.dpr !== dpr || canvas.width !== width || canvas.height !== height;
+      size.dpr = dpr;
+      if (canvas.width !== width) canvas.width = width;
+      if (canvas.height !== height) canvas.height = height;
+      if (transformChanged) g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      for (var j = 0; j < layers.length; j++) layers[j]._sync();
     }
 
     function translate(map) {
@@ -316,6 +325,7 @@
       phase = next;
       phaseT = 0;
       if (!isDevHarness) {
+        if (phase === 'exit' && skipHint) skipHint.disabled = true;
         postHost({ type: 'phase', name: phase, t: Math.round(timelineT) });
         if (phase === 'wait') postHost({ type: 'waiting' });
       }
@@ -442,7 +452,7 @@
       if (!isDevHarness) {
         postHost({ type: 'animation', id: 'black-fallback', fallback: true, fallbackReason: fallbackReason });
       }
-      if (skipHint) skipHint.style.opacity = '0';
+      if (skipHint) { skipHint.disabled = true; skipHint.style.opacity = '0'; }
       if (!rafId && !finished) {
         lastNow = null;
         rafId = requestAnimationFrame(tick);
@@ -859,7 +869,7 @@
         firstFramePosted = true;
         postHost({ type: 'first-frame', animationId: currentSpec.id, mode: currentMode,
           renderMs: performance.now() - drawingStarted, skipBehavior: buttonOnly ? 'buttonOnly' : 'anywhere' });
-        if (skipHint && !exitStartNotified) {
+        if (skipHint && phase !== 'exit' && !exitStartNotified) {
           var ui = currentSpec.manifest && currentSpec.manifest.ui;
           skipHint.textContent = /^zh/i.test(locale) ? '跳过' : 'Skip';
           skipHint.style.display = buttonOnly || !(ui && ui.showSkipHint === false) ? 'block' : 'none';

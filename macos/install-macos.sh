@@ -40,10 +40,6 @@ fi
 
 mkdir -p "${DATA_DIR}"
 OLD_BUNDLE_CFG="${APP_DEST}/Contents/Resources/splash-config.json"
-if [ -f "${OLD_BUNDLE_CFG}" ] && [ ! -f "${USER_CFG}" ]; then
-  cp "${OLD_BUNDLE_CFG}" "${USER_CFG}"
-fi
-
 PREBUILT_APP="${ROOT_DIR}/AntigravitySplash.app"
 USE_PREBUILT=false
 if [ "${FORCE_BUILD}" = false ] \
@@ -74,6 +70,15 @@ for resource in config.schema.json splash-config.default.json mcp-contract.json 
   test -s "${STAGED_APP}/Contents/Resources/${resource}"
 done
 codesign --verify --deep --strict "${STAGED_APP}"
+if [ -f "${OLD_BUNDLE_CFG}" ] && [ ! -f "${USER_CFG}" ]; then
+  (
+    LEGACY_TMP="$(mktemp "${DATA_DIR}/.legacy-config.XXXXXX")"
+    trap 'rm -f "${LEGACY_TMP}"' EXIT
+    cp "${OLD_BUNDLE_CFG}" "${LEGACY_TMP}"
+    # Install the complete snapshot only if another process has not created a config.
+    ln "${LEGACY_TMP}" "${USER_CFG}" 2>/dev/null || test -f "${USER_CFG}"
+  )
+fi
 xattr -dr com.apple.quarantine "${STAGED_APP}" >/dev/null 2>&1 || true
 if [ -d "${APP_DEST}" ]; then
   "${STAGED_APP}/Contents/MacOS/AntigravitySplashMcp" --swap-install "${STAGED_APP}" "${APP_DEST}"
@@ -85,14 +90,16 @@ trap - EXIT
 
 echo "==> [2/5] 写入安装元数据..."
 INSTALLED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
-cat > "${DATA_DIR}/install-info.json" <<EOF
-{
-  "sourceDir": "${ROOT_DIR}",
-  "runtimeDir": "${APP_DEST}",
-  "version": "${VERSION}",
-  "installedAt": "${INSTALLED_AT}"
-}
-EOF
+INSTALL_INFO_TMP="$(mktemp "${DATA_DIR}/.install-info.XXXXXX")"
+trap 'rm -f "${INSTALL_INFO_TMP}"' EXIT
+/usr/bin/plutil -create xml1 "${INSTALL_INFO_TMP}"
+/usr/bin/plutil -insert sourceDir -string "${ROOT_DIR}" "${INSTALL_INFO_TMP}"
+/usr/bin/plutil -insert runtimeDir -string "${APP_DEST}" "${INSTALL_INFO_TMP}"
+/usr/bin/plutil -insert version -string "${VERSION}" "${INSTALL_INFO_TMP}"
+/usr/bin/plutil -insert installedAt -string "${INSTALLED_AT}" "${INSTALL_INFO_TMP}"
+/usr/bin/plutil -convert json "${INSTALL_INFO_TMP}"
+mv -f "${INSTALL_INFO_TMP}" "${DATA_DIR}/install-info.json"
+trap - EXIT
 
 echo "==> [3/5] 部署 Antigravity 插件与 MCP 配置..."
 PLUGIN_SRC="${ROOT_DIR}/plugin"
@@ -103,7 +110,8 @@ if [ -d "${PLUGIN_SRC}" ]; then
   cp -R "${PLUGIN_SRC}" "${PLUGIN_DEST}"
   MCP_BIN="${APP_DEST}/Contents/MacOS/AntigravitySplashMcp"
   if [ -f "${PLUGIN_DEST}/mcp_config.template.json" ]; then
-    sed "s|{{MCP_COMMAND}}|${MCP_BIN}|g" "${PLUGIN_DEST}/mcp_config.template.json" > "${PLUGIN_DEST}/mcp_config.json"
+    /usr/bin/plutil -replace mcpServers.splash.command -string "${MCP_BIN}" \
+      -o "${PLUGIN_DEST}/mcp_config.json" "${PLUGIN_DEST}/mcp_config.template.json"
     rm -f "${PLUGIN_DEST}/mcp_config.template.json"
   fi
   echo "插件与 MCP 配置已部署：${PLUGIN_DEST}"
@@ -112,28 +120,18 @@ fi
 echo "==> [4/5] 注册并启动单图标冷启动监听代理 (${AGENT_LABEL})..."
 AGENT_BIN="${APP_DEST}/Contents/MacOS/AntigravitySplashAgent"
 mkdir -p "${AGENT_DIR}"
-cat > "${AGENT_PLIST}" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>${AGENT_LABEL}</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>${AGENT_BIN}</string>
-  </array>
-  <key>RunAtLoad</key>
-  <true/>
-  <key>KeepAlive</key>
-  <true/>
-  <key>LimitLoadToSessionType</key>
-  <string>Aqua</string>
-  <key>ProcessType</key>
-  <string>Interactive</string>
-</dict>
-</plist>
-EOF
+AGENT_TMP="$(mktemp "${AGENT_DIR}/.splash-agent.XXXXXX")"
+trap 'rm -f "${AGENT_TMP}"' EXIT
+/usr/bin/plutil -create xml1 "${AGENT_TMP}"
+/usr/bin/plutil -insert Label -string "${AGENT_LABEL}" "${AGENT_TMP}"
+/usr/bin/plutil -insert ProgramArguments -array "${AGENT_TMP}"
+/usr/bin/plutil -insert ProgramArguments.0 -string "${AGENT_BIN}" "${AGENT_TMP}"
+/usr/bin/plutil -insert RunAtLoad -bool true "${AGENT_TMP}"
+/usr/bin/plutil -insert KeepAlive -bool true "${AGENT_TMP}"
+/usr/bin/plutil -insert LimitLoadToSessionType -string Aqua "${AGENT_TMP}"
+/usr/bin/plutil -insert ProcessType -string Interactive "${AGENT_TMP}"
+mv -f "${AGENT_TMP}" "${AGENT_PLIST}"
+trap - EXIT
 
 GUI_DOMAIN="gui/$(id -u)"
 launchctl bootout "${GUI_DOMAIN}/${AGENT_LABEL}" >/dev/null 2>&1 || launchctl unload "${AGENT_PLIST}" >/dev/null 2>&1 || true

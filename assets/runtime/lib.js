@@ -111,7 +111,7 @@
     return [r, g, b];
   }
 
-  function createLib(getSize, layersList) {
+  function createLib(getSize, layersList, onLayerAdded) {
     return {
       clamp01: clamp01,
       clamp: clamp,
@@ -138,13 +138,13 @@
           g: g,
           width: 1,
           height: 1,
-          scale: scale,
+          get scale() { return scale; },
           _sync: function () {
             var sz = getSize();
             var pw = Math.max(1, Math.floor(sz.width * sz.dpr * scale));
             var ph = Math.max(1, Math.floor(sz.height * sz.dpr * scale));
-            c.width = pw;
-            c.height = ph;
+            if (c.width !== pw) c.width = pw;
+            if (c.height !== ph) c.height = ph;
             layer.width = sz.width;
             layer.height = sz.height;
             g.setTransform(sz.dpr * scale, 0, 0, sz.dpr * scale, 0, 0);
@@ -156,8 +156,9 @@
             g.restore();
           }
         };
-        layer._sync();
         if (layersList) layersList.push(layer);
+        if (onLayerAdded) onLayerAdded();
+        else layer._sync();
         return layer;
       }
     };

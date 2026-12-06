@@ -20,7 +20,7 @@ jobs:
       - name: Validate bundled assets and manifest fixtures
         run: |
           python3 tools/test-contracts.py
-          node --check assets/runtime/runtime.js
+          node --test tools/test-runtime.js
           node --check ui/manager/app.js
 
   macos:
@@ -36,6 +36,8 @@ jobs:
         run: |
           swiftc -O macos/src/Shared/*.swift tools/test-support/state-worker.swift -o "$RUNNER_TEMP/state-worker"
           python3 tools/test-contracts.py --mcp "$RUNNER_TEMP/AntigravitySplash.app/Contents/MacOS/AntigravitySplashMcp" --state-worker "$RUNNER_TEMP/state-worker"
+      - name: Check hung diagnostics ZIP process
+        run: python3 tools/test-contracts.py --mcp "$RUNNER_TEMP/AntigravitySplash.app/Contents/MacOS/AntigravitySplashMcp" --check-zip-timeout
 
   windows:
     runs-on: windows-2022

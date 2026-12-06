@@ -89,6 +89,26 @@ with tempfile.TemporaryDirectory(prefix="splash-runtime-smoke-") as temp:
     assert record["animationId"] == "fault-fixture" and not record["fallback"], record
     print("WKWebView: symlink escape refused with HTTP 403")
 
+    script.write_text('''
+AGSplash.register({
+    id: 'fault-fixture',
+    mount: function (ctx) {
+        this.layers = [ctx.lib.createLayer({ scale: 1 }), ctx.lib.createLayer({ scale: 2 })];
+    },
+    render: function (frame, ctx) {
+        const surfaces = [ctx.canvas, ...this.layers.map(layer => layer.canvas)];
+        const pixels = surfaces.reduce((count, surface) => count + surface.width * surface.height, 0);
+        if (pixels > 2560 * 1440 * 1.5) throw new Error('Canvas budget exceeded: ' + pixels);
+    }
+});
+''')
+    config["window"] = {"mode": "fullscreen"}
+    (data / "splash-config.json").write_text(json.dumps(config))
+    record, _ = run()
+    assert record["exitReason"] == "completed" and not record["fallback"] and record["firstFrameMs"] >= 0, record
+    print("WKWebView: fullscreen Retina rendering stayed within the shared Canvas budget")
+    config.pop("window")
+
     config["readiness"].update(waitForApp=True, maxWaitForAppMs=1200)
     config["playback"]["playbackRate"] = 1
     (data / "splash-config.json").write_text(json.dumps(config))

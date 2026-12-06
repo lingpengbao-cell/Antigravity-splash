@@ -234,7 +234,7 @@ lib.color.hexToRgb('#4285F4')          // 返回 [66, 133, 244]
 lib.createLayer({ scale: 0.5 })        // 离屏图层（0 < scale <= 2），自动跟随窗口缩放
 ```
 
-`createLayer` 返回 `{ canvas, g, width, height, scale, clear() }`，其 `g` 同样按 CSS 像素坐标绘制，合成到主画布时使用 `ctx.g.drawImage(layer.canvas, 0, 0, frame.width, frame.height)`。
+`createLayer` 返回 `{ canvas, g, width, height, scale, clear() }`，其 `g` 同样按 CSS 像素坐标绘制，合成到主画布时使用 `ctx.g.drawImage(layer.canvas, 0, 0, frame.width, frame.height)`。主画布和离屏图层共用像素预算，新增图层可能降低有效 DPR 并重新分配画布。建议在 `mount` 中创建所需图层，再绘制需缓存的内容。
 
 ---
 
