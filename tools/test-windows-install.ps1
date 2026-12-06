@@ -50,6 +50,30 @@ try {
   Write-SplashJsonAtomic $info @{ runtimeDir = Join-Path $scratch '../../missing' }
   Assert-Install ((Get-InstalledSplashRuntime $scratch) -eq $legacy) 'Out-of-store generation was accepted'
 
+  if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+    $shell = New-Object -ComObject WScript.Shell
+    $liveLink = Join-Path $scratch 'Antigravity.lnk'
+    $stagedLink = Join-Path $scratch 'staged.lnk'
+    try {
+      foreach ($path in @($liveLink, $stagedLink)) {
+        $link = $shell.CreateShortcut($path)
+        try {
+          $target = if ($path -eq $liveLink) { $firstRelease } else { $release }
+          $link.TargetPath = Join-Path $target 'AntigravitySplash.exe'
+          $link.Arguments = '--fixture "space & quotes"'
+          $link.Save()
+        } finally { [Runtime.InteropServices.Marshal]::ReleaseComObject($link) | Out-Null }
+      }
+      Publish-SplashFile $stagedLink $liveLink
+      $link = $shell.CreateShortcut($liveLink)
+      try {
+        Assert-Install ($link.TargetPath -eq (Join-Path $release 'AntigravitySplash.exe')) 'Published shortcut points to the previous generation'
+        Assert-Install ($link.Arguments -eq '--fixture "space & quotes"') 'Shortcut lost its launch arguments'
+      } finally { [Runtime.InteropServices.Marshal]::ReleaseComObject($link) | Out-Null }
+    } finally { [Runtime.InteropServices.Marshal]::ReleaseComObject($shell) | Out-Null }
+    Write-Host 'Windows COM shortcut round trip passed'
+  }
+
   $state = Join-Path $scratch 'state.json'
   Write-SplashJsonAtomic $state @{
     playCount = 25

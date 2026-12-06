@@ -952,6 +952,13 @@
         } catch (_) {}
       }
       global.addEventListener('keydown', function (e) {
+        if (hasNativeHost && e.key === 'Tab' && !e.altKey && !e.ctrlKey && !e.metaKey &&
+            skipHint && !skipHint.disabled && skipHint.style.display !== 'none' && e.target !== skipHint) {
+          // Embedded WebKit may omit buttons from its default Tab order.
+          e.preventDefault();
+          skipHint.focus({ preventScroll: true });
+          return;
+        }
         if (e.key === 'Escape' || (e.key === ' ' && e.target !== skipHint && !(firstFramePosted && buttonOnly))) {
           e.preventDefault();
           triggerSkip();

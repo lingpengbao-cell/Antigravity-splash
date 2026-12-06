@@ -124,6 +124,24 @@ test('entire overlay can send a skip while awaiting the first frame', async () =
   assert.ok(!events.some(event => event.type === 'first-frame'));
 });
 
+test('Tab can focus the enabled skip control in the embedded runtime', async () => {
+  const { button, events, win, tick, key } = await createFixture({});
+  let focusCount = 0;
+  let prevented = 0;
+  button.focus = () => { focusCount++; };
+  const tab = Object.assign(key('Tab'), { preventDefault() { prevented++; } });
+  win.dispatch('keydown', tab);
+  assert.equal(focusCount, 0);
+  tick();
+  win.dispatch('keydown', { ...tab, altKey: true });
+  assert.equal(focusCount, 0);
+  win.dispatch('keydown', tab);
+  win.dispatch('keydown', { ...tab, target: button });
+  assert.equal(focusCount, 1);
+  assert.equal(prevented, 1);
+  assert.ok(!events.some(event => event.type === 'skip'));
+});
+
 test('exit phase disables the button before the native handoff starts', async () => {
   const { runtime, button, events, tick } = await createFixture({});
   tick(); tick(100);
