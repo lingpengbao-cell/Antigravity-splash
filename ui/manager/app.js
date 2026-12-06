@@ -1065,7 +1065,7 @@
     var sc = ov.shortcuts || {};
     var isMac = isMacSystem(ov);
     var scList = Array.isArray(sc.shortcuts) ? sc.shortcuts : [];
-    var uninstallCmd = (ov.paths && ov.paths.uninstallCommand) || 'powershell -NoProfile -ExecutionPolicy Bypass -File "%LOCALAPPDATA%\\AntigravitySplash\\app\\tools\\uninstall.ps1" -RemoveAll';
+    var uninstallCmd = (ov.paths && ov.paths.uninstallCommand) || '& (Join-Path (Get-Content "$env:LOCALAPPDATA\\AntigravitySplash\\install-info.json" -Raw | ConvertFrom-Json).runtimeDir "tools\\uninstall.ps1") -RemoveAll';
 
     var html = '';
     if (isMac) {

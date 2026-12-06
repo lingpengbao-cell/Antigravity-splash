@@ -302,7 +302,8 @@ gateAt     = holdStart + holdMinMs
 
 ```powershell
 # Windows
-& "$env:LOCALAPPDATA\AntigravitySplash\app\AntigravitySplash.exe" --dev --animation my-anim
+$install = Get-Content "$env:LOCALAPPDATA\AntigravitySplash\install-info.json" -Raw | ConvertFrom-Json
+& (Join-Path $install.runtimeDir 'AntigravitySplash.exe') --dev --animation my-anim
 ```
 
 ```bash

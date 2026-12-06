@@ -1,7 +1,7 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-  部署 AntigravitySplash v2 到 %LOCALAPPDATA%\AntigravitySplash\app\，无损备份并更新 Antigravity 快捷方式（支持 AUMID 任务栏合并、保留原参数、状态检查与自动修复）。
+  部署 AntigravitySplash 运行时，无损备份并更新 Antigravity 快捷方式（支持 AUMID 任务栏合并、保留原参数、状态检查与自动修复）。
 .PARAMETER Status
   仅查看当前部署版本、快捷方式与 AUMID 状态，不做任何修改。
 .PARAMETER Repair
@@ -31,10 +31,6 @@ $versionFile = Join-Path $rootDir 'VERSION'
 $sourceVersion = if (Test-Path $versionFile) { (Get-Content -Raw -Encoding UTF8 $versionFile).Trim() } else { '3.1.0' }
 
 $dataDir = Join-Path $env:LOCALAPPDATA 'AntigravitySplash'
-$runtimeDir = Join-Path $dataDir 'app'
-$deployedExe = Join-Path $runtimeDir 'AntigravitySplash.exe'
-$deployedMcpExe = Join-Path $runtimeDir 'AntigravitySplashMcp.exe'
-$deployedUiHtml = Join-Path $runtimeDir 'ui\manager.html'
 $pluginDestRoot = Join-Path $env:USERPROFILE '.gemini\config\plugins'
 $pluginDest = Join-Path $pluginDestRoot 'antigravity-splash'
 $backupDir = Join-Path $dataDir 'shortcut-backups'
@@ -42,6 +38,7 @@ $manifestPath = Join-Path $backupDir 'manifest.json'
 $userConfigPath = Join-Path $dataDir 'splash-config.json'
 $statePath = Join-Path $dataDir 'state.json'
 $installInfoPath = Join-Path $dataDir 'install-info.json'
+. (Join-Path $PSScriptRoot 'install-files.ps1')
 
 # 加载 COM 互操作助手：读写 .lnk 的 System.AppUserModel.ID 及从运行中的 Antigravity 主窗口读取 AUMID
 if (-not ('AgSplashLnkHelper' -as [type])) {
@@ -129,8 +126,9 @@ public static class AgSplashLnkHelper {
 
     public static bool WriteLnkAumid(string path, string aumid) {
         if (string.IsNullOrEmpty(path) || string.IsNullOrEmpty(aumid)) return false;
+        ShellLink link = null;
         try {
-            var link = new ShellLink();
+            link = new ShellLink();
             var pf = (IPersistFile)link;
             if (pf.Load(path, STGM_READWRITE) < 0) return false;
             var store = (IPropertyStore)link;
@@ -150,6 +148,8 @@ public static class AgSplashLnkHelper {
             }
         } catch {
             return false;
+        } finally {
+            if (link != null) Marshal.ReleaseComObject(link);
         }
     }
 
@@ -207,29 +207,6 @@ function Read-JsonFileSafe([string]$path) {
   try { return (Get-Content -Raw -Encoding UTF8 $path | ConvertFrom-Json) } catch { return $null }
 }
 
-function Save-StateAumid([string]$aumid) {
-  if ([string]::IsNullOrWhiteSpace($aumid)) { return }
-  New-Item -ItemType Directory -Path $dataDir -Force | Out-Null
-  $st = Read-JsonFileSafe $statePath
-  if ($null -eq $st) {
-    $st = [ordered]@{
-      playCount         = 0
-      lastWindowBounds  = [ordered]@{ x = 0; y = 0; width = 0; height = 0; maximized = $false; fullscreen = $false; monitorId = '' }
-      lastResolvedTheme = 'light'
-      appAumid          = $aumid
-    }
-  } else {
-    if ($st.PSObject.Properties.Name -contains 'appAumid') {
-      $st.appAumid = $aumid
-    } else {
-      $st | Add-Member -NotePropertyName 'appAumid' -NotePropertyValue $aumid
-    }
-  }
-  $tmp = "$statePath.tmp.$PID"
-  ($st | ConvertTo-Json -Depth 6) | Set-Content -Path $tmp -Encoding UTF8
-  Move-Item -Path $tmp -Destination $statePath -Force
-}
-
 $wsh = New-Object -ComObject WScript.Shell
 
 function Read-LnkProps([string]$lnkPath) {
@@ -255,6 +232,21 @@ function Read-LnkProps([string]$lnkPath) {
     if ($tempCopy -and (Test-Path $tempCopy)) { Remove-Item $tempCopy -Force -ErrorAction SilentlyContinue }
   }
 }
+
+# Serialize installer, shortcut repair and uninstall before reading deployment or backup state.
+$maintenanceMutex = $null
+$maintenanceLocked = $false
+try {
+if (-not $Status) {
+  $maintenanceMutex = [Threading.Mutex]::new($false, 'Local\AntigravitySplashMaintenance')
+  try { $maintenanceLocked = $maintenanceMutex.WaitOne(3000) }
+  catch [Threading.AbandonedMutexException] { $maintenanceLocked = $true }
+  if (-not $maintenanceLocked) { throw '另一项开机动画安装、修复或卸载正在进行。' }
+}
+$runtimeDir = Get-InstalledSplashRuntime $dataDir
+$deployedExe = Join-Path $runtimeDir 'AntigravitySplash.exe'
+$deployedMcpExe = Join-Path $runtimeDir 'AntigravitySplashMcp.exe'
+$deployedUiHtml = Join-Path $runtimeDir 'ui\manager.html'
 
 # 读取已有备份清单（首次备份永不覆盖）
 $manifest = [ordered]@{}
@@ -509,7 +501,7 @@ if ($IncludeMachine -and $machineLnks.Count -gt 0 -and -not (Test-IsAdmin)) {
   throw "指定了 -IncludeMachine 且检测到全机开始菜单快捷方式，但当前非管理员权限。请以管理员身份重新运行。"
 }
 
-# ==================== 部署运行时到 %LOCALAPPDATA%\AntigravitySplash\app\ ====================
+# ==================== 暂存并发布独立的运行时目录 ====================
 $script:ReplacedRunningMcp = $false
 
 function Deploy-Runtime {
@@ -560,7 +552,6 @@ function Deploy-Runtime {
   New-Item -ItemType Directory -Path $dataDir -Force | Out-Null
   $suffix = [guid]::NewGuid().ToString('N')
   $stage = Join-Path $dataDir ('.app-stage-' + $suffix)
-  $previous = Join-Path $dataDir ('.app-previous-' + $suffix)
   $existingMcp = @(Get-Process -Name AntigravitySplashMcp -ErrorAction SilentlyContinue |
     Where-Object { $_.Path -eq $deployedMcpExe }).Count -gt 0
   try {
@@ -583,7 +574,7 @@ function Deploy-Runtime {
     foreach ($notice in @('WebView2Loader-LICENSE.txt', 'WebView2Loader-NOTICE.txt')) {
       Copy-Item -LiteralPath (Join-Path $rootDir "windows\third-party\$notice") -Destination (Join-Path $stage 'docs')
     }
-    foreach ($file in @('install.ps1', 'uninstall.ps1')) {
+    foreach ($file in @('install.ps1', 'install-files.ps1', 'uninstall.ps1')) {
       Copy-Item -LiteralPath (Join-Path $rootDir "windows\$file") -Destination (Join-Path $stage 'tools')
     }
     $bat = Join-Path $rootDir '一键卸载.bat'
@@ -604,16 +595,11 @@ function Deploy-Runtime {
       if ((Get-Item -LiteralPath (Join-Path $stage $file)).Length -eq 0) { throw "暂存文件为空：$file" }
     }
 
-    if (Test-Path -LiteralPath $runtimeDir) { [IO.Directory]::Move($runtimeDir, $previous) }
-    try {
-      [IO.Directory]::Move($stage, $runtimeDir)
-    } catch {
-      if (Test-Path -LiteralPath $previous) { [IO.Directory]::Move($previous, $runtimeDir) }
-      throw
-    }
+    $script:runtimeDir = Publish-SplashRuntime $stage $dataDir $suffix
+    $script:deployedExe = Join-Path $runtimeDir 'AntigravitySplash.exe'
+    $script:deployedMcpExe = Join-Path $runtimeDir 'AntigravitySplashMcp.exe'
+    $script:deployedUiHtml = Join-Path $runtimeDir 'ui\manager.html'
     $script:ReplacedRunningMcp = $existingMcp
-    Get-ChildItem -LiteralPath $dataDir -Directory -Filter '.app-previous-*' |
-      Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
   } finally {
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
   }
@@ -626,10 +612,7 @@ function Deploy-Runtime {
     installedAt    = (Get-Date).ToString('o')
     antigravityExe = $resolvedAgExe
   }
-  New-Item -ItemType Directory -Path $dataDir -Force | Out-Null
-  $tmpInfo = "$installInfoPath.tmp.$PID"
-  ($installInfo | ConvertTo-Json -Depth 4) | Set-Content -Path $tmpInfo -Encoding UTF8
-  Move-Item -Path $tmpInfo -Destination $installInfoPath -Force
+  Write-SplashJsonAtomic $installInfoPath $installInfo
 
   Write-Host ("已部署运行时 v{0} 到：{1}" -f $sourceVersion, $runtimeDir) -ForegroundColor Green
 
@@ -644,9 +627,9 @@ function Deploy-Runtime {
       $tplPath = Join-Path $pluginDest 'mcp_config.template.json'
       $mcpCfgOut = Join-Path $pluginDest 'mcp_config.json'
       if (Test-Path $tplPath) {
-        $escapedCmd = $deployedMcpExe.Replace('\', '\\')
-        $rendered = (Get-Content -Raw -Encoding UTF8 $tplPath).Replace('{{MCP_COMMAND}}', $escapedCmd)
-        [System.IO.File]::WriteAllText($mcpCfgOut, $rendered, (New-Object System.Text.UTF8Encoding($false)))
+        $rendered = Read-SplashJson $tplPath
+        $rendered.mcpServers.splash.command = $deployedMcpExe
+        Write-SplashJsonAtomic $mcpCfgOut $rendered
         Remove-Item -Path $tplPath -Force -ErrorAction SilentlyContinue
       }
       Write-Host ("已同步 Antigravity 插件与 MCP 配置到：{0}" -f $pluginDest) -ForegroundColor Green
@@ -654,7 +637,7 @@ function Deploy-Runtime {
   }
 
   if ($script:ReplacedRunningMcp) {
-    Write-Host "提示：检测到旧版插件后台正在运行，已通过改名方式完成替换。请在 Antigravity 的 MCP Servers 设置中重启 antigravity-splash_splash 使新版本生效。" -ForegroundColor Yellow
+    Write-Host "提示：检测到旧版插件后台正在运行，新版已就绪，原运行时仍可供现有进程使用。请在 Antigravity 的 MCP Servers 设置中重启 antigravity-splash_splash 使新版本生效。" -ForegroundColor Yellow
   }
 }
 
@@ -685,7 +668,7 @@ foreach ($t in $targets) {
       $origArgs = $origProps.Arguments
       $origAumid = $origProps.Aumid
       if ($origTarget -notmatch 'AntigravitySplash\.exe$') {
-        Copy-Item -Path $lnkPath -Destination $bakFile -Force
+        Copy-Item -LiteralPath $lnkPath -Destination $bakFile -Force
       }
     }
     $manifest[$name] = [PSCustomObject]@{
@@ -698,6 +681,8 @@ foreach ($t in $targets) {
       OriginalAumid     = $origAumid
       BackedUpAt        = (Get-Date).ToString('o')
     }
+    # Persist the original shortcut metadata before publishing its replacement.
+    Write-SplashJsonAtomic $manifestPath $manifest
   }
 
   $expectedAumid = Resolve-ExpectedAumidForTarget $t
@@ -724,35 +709,41 @@ foreach ($t in $targets) {
     New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
   }
 
-  $sc = $wsh.CreateShortcut($lnkPath)
-  $sc.TargetPath = $deployedExe
-  $sc.Arguments = $origArguments
-  $sc.WorkingDirectory = $runtimeDir
-  $sc.IconLocation = $iconLocation
-  $sc.Description = 'Antigravity (带开机动画启动器)'
-  $sc.Save()
-
-  if (-not [string]::IsNullOrWhiteSpace($expectedAumid)) {
-    $okAumid = [AgSplashLnkHelper]::WriteLnkAumid($lnkPath, $expectedAumid)
-    if ($okAumid) {
-      if ([string]::IsNullOrWhiteSpace($firstCapturedAumid)) { $firstCapturedAumid = $expectedAumid }
-      Write-Host ("已更新 {0} 快捷方式：{1} (AUMID={2})" -f $name, $lnkPath, $expectedAumid) -ForegroundColor Green
-    } else {
-      Write-Warning ("已更新 {0} 快捷方式，但写入 AUMID ({1}) 失败：{2}" -f $name, $expectedAumid, $lnkPath)
+  $stagedLink = Join-Path $parentDir ('.agsplash-' + [guid]::NewGuid().ToString('N') + '.lnk')
+  $okAumid = $false
+  try {
+    if (Test-Path -LiteralPath $lnkPath) { Copy-Item -LiteralPath $lnkPath -Destination $stagedLink }
+    $sc = $wsh.CreateShortcut($stagedLink)
+    try {
+      $sc.TargetPath = $deployedExe
+      $sc.Arguments = $origArguments
+      $sc.WorkingDirectory = $runtimeDir
+      $sc.IconLocation = $iconLocation
+      $sc.Description = 'Antigravity (带开机动画启动器)'
+      $sc.Save()
+    } finally { [Runtime.InteropServices.Marshal]::ReleaseComObject($sc) | Out-Null }
+    if (-not [string]::IsNullOrWhiteSpace($expectedAumid)) {
+      $okAumid = [AgSplashLnkHelper]::WriteLnkAumid($stagedLink, $expectedAumid)
     }
+    Publish-SplashFile $stagedLink $lnkPath
+  } finally {
+    if (Test-Path -LiteralPath $stagedLink) { Remove-Item -LiteralPath $stagedLink -Force }
+  }
+  if ($okAumid) {
+    if ([string]::IsNullOrWhiteSpace($firstCapturedAumid)) { $firstCapturedAumid = $expectedAumid }
+    Write-Host ("已更新 {0} 快捷方式：{1} (AUMID={2})" -f $name, $lnkPath, $expectedAumid) -ForegroundColor Green
+  } elseif (-not [string]::IsNullOrWhiteSpace($expectedAumid)) {
+    Write-Warning ("已更新 {0} 快捷方式，但写入 AUMID ({1}) 失败：{2}" -f $name, $expectedAumid, $lnkPath)
   } else {
     Write-Host ("已更新 {0} 快捷方式：{1} (未获取到 AUMID，任务栏可能出现两个图标)" -f $name, $lnkPath) -ForegroundColor Yellow
   }
   $repairedCount++
 }
 
-# 保存备份清单与 state.json 中的 appAumid 缓存
-$tmpManifest = "$manifestPath.tmp.$PID"
-($manifest | ConvertTo-Json -Depth 4) | Set-Content -Path $tmpManifest -Encoding UTF8
-Move-Item -Path $tmpManifest -Destination $manifestPath -Force
-
+# 保存 state.json 中的 appAumid 缓存
 if (-not [string]::IsNullOrWhiteSpace($firstCapturedAumid)) {
-  Save-StateAumid $firstCapturedAumid
+  try { Save-SplashStateAumid $statePath $firstCapturedAumid }
+  catch { Write-Warning ("无法缓存快捷方式 AUMID：{0}" -f $_.Exception.Message) }
 }
 
 Write-Host ""
@@ -763,4 +754,9 @@ if ($Repair) {
   Write-Host "预览命令：& `"$deployedExe`" --preview"
   Write-Host "状态检查：& `"$PSScriptRoot\install.ps1`" -Status"
   Write-Host "还原卸载：& `"$PSScriptRoot\uninstall.ps1`""
+}
+
+} finally {
+  if ($maintenanceLocked) { $maintenanceMutex.ReleaseMutex() }
+  if ($null -ne $maintenanceMutex) { $maintenanceMutex.Dispose() }
 }

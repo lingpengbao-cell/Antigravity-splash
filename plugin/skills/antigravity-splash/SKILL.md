@@ -38,7 +38,8 @@ description: >-
   # 生成新动画包到 %LOCALAPPDATA%\AntigravitySplash\animations\<id>
   & "<源码目录>\tools\new-animation.ps1" -Id my-anim
   # 在开发窗口中实时调试、拖动时间轴、运行自动检查
-  & "$env:LOCALAPPDATA\AntigravitySplash\app\AntigravitySplash.exe" --dev --animation my-anim
+  $runtime = (Get-Content "$env:LOCALAPPDATA\AntigravitySplash\install-info.json" -Raw | ConvertFrom-Json).runtimeDir
+  & "$runtime\AntigravitySplash.exe" --dev --animation my-anim
   ```
 - **macOS**：
   ```bash
@@ -48,12 +49,18 @@ description: >-
 
 ## 3. 命令行备用方案（当插件后台不可用时）
 
+先在 PowerShell 读取 Windows 当前运行时路径。
+
+```powershell
+$runtime = (Get-Content "$env:LOCALAPPDATA\AntigravitySplash\install-info.json" -Raw | ConvertFrom-Json).runtimeDir
+```
+
 - **Windows 预览**：
-  `& "$env:LOCALAPPDATA\AntigravitySplash\app\AntigravitySplash.exe" --preview --animation pulse-dots --mode full --theme dark --simulate-ready-ms 2000 --debug`
+  `& "$runtime\AntigravitySplash.exe" --preview --animation pulse-dots --mode full --theme dark --simulate-ready-ms 2000 --debug`
 - **Windows 状态检查与修复**：
-  `& "$env:LOCALAPPDATA\AntigravitySplash\app\tools\install.ps1" -Status`
-  `& "$env:LOCALAPPDATA\AntigravitySplash\app\tools\install.ps1" -Repair`
+  `& "$runtime\tools\install.ps1" -Status`
+  `& "$runtime\tools\install.ps1" -Repair`
 - **Windows 卸载（仅由用户确认后执行）**：
-  `& "$env:LOCALAPPDATA\AntigravitySplash\app\tools\uninstall.ps1"`
+  `& "$runtime\tools\uninstall.ps1"`
 - **macOS 预览**：
   `/Applications/AntigravitySplash.app/Contents/MacOS/AntigravitySplash --preview`

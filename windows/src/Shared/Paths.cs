@@ -98,7 +98,13 @@ namespace AntigravitySplashLauncher
 
         public static string LegacyRuntimeConfigPath
         {
-            get { return Path.Combine(RuntimeDir, "splash-config.json"); }
+            get
+            {
+                string local = Path.Combine(RuntimeDir, "splash-config.json");
+                // Upgrades keep the previous app directory. Read its legacy config until the
+                // normal configuration transaction has migrated it to the user data directory.
+                return File.Exists(local) ? local : Path.Combine(DataDir, "app", "splash-config.json");
+            }
         }
 
         public static string LegacyHtmlPath

@@ -123,6 +123,23 @@ def test_backend(backend: Backend, data: Path, worker: list[str] | None, skip_lo
     assert effective["animation"]["overrides"]["gemini-hello"]["timings"]["helloDrawMs"] == 1100
     assert legacy.read_bytes() == v2 and backup.read_bytes() == v2
 
+    if Path(backend.command[-1]).suffix.lower() == ".exe":
+        upgraded = data.parent / "upgraded"
+        old_config = upgraded / "app" / config.name
+        old_config.parent.mkdir(parents=True)
+        old_config.write_bytes(v2)
+        upgraded_backend = Backend(backend.command, upgraded)
+        result = upgraded_backend.call("splash_update_config", {
+            "patch": {"window": {"mode": "fullscreen"}}, "dryRun": True,
+        })
+        assert result["structuredContent"]["ok"] and not (upgraded / config.name).exists()
+        assert not (upgraded / legacy.name).exists() and not (upgraded / backup.name).exists()
+        result = upgraded_backend.call("splash_get_config")["structuredContent"]["effective"]
+        assert result["configVersion"] == 3 and result["playback"]["playbackRate"] == 1.5
+        assert json.loads((upgraded / config.name).read_bytes())["configVersion"] == 3
+        assert (upgraded / legacy.name).read_bytes() == old_config.read_bytes() == v2
+        assert (upgraded / backup.name).read_bytes() == v2
+
     preserved = b'"theme"  : {"exitTheme":"dark","verbatim":"a} [\\\" , b","numeric":1.500}\r\n'
     before = b'{\r\n"configVersion":3, "play\\u0062ack": {"playMode":"minimal"}, ' + preserved + b'}\r\n'
     config.write_bytes(before)

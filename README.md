@@ -96,13 +96,13 @@ Antigravity-splash/
   - **安装 / 升级**：双击 `一键安装.command` 即可直接安装预编译的 Universal Binary（`arm64 + x86_64`，**无需安装 Xcode 命令行工具**），安装末尾同样支持智能检测并询问优雅重启或直接启动 Antigravity。
   - **卸载**：双击 `一键卸载.command`，或在管理面板「维护」页直接点击**一键卸载**（可选保留个人配置与自定义动画），彻底清理后台监听代理、启动器与插件，不改动原版 `Antigravity.app`。
 
-> 升级后若选择暂不重启 Antigravity，也可在 Antigravity 的 MCP Servers 设置中重启 `antigravity-splash_splash` 服务，或下次重启软件后自动加载新版本。
+> Windows 安装器先验证新版目录，再分别替换启动快捷方式和 MCP 配置。当前进程可继续使用其已加载的运行时。升级后若选择暂不重启 Antigravity，也可在 Antigravity 的 MCP Servers 设置中重启 `antigravity-splash_splash` 服务，或下次重启软件后自动加载新版本。
 
 ---
 
 ## Windows 命令行快速开始（开发者）
 
-1. **安装部署**（自动编译启动器与 MCP 服务、部署到 `%LOCALAPPDATA%\AntigravitySplash\app\`、无损备份并更新桌面/开始菜单快捷方式与 AUMID、同步插件）：
+1. **安装部署**（自动编译启动器与 MCP 服务、部署到 `%LOCALAPPDATA%\AntigravitySplash\releases\` 下独立的运行时目录、无损备份并更新桌面/开始菜单快捷方式与 AUMID、同步插件）：
    ```powershell
    .\windows\install.ps1
    # 若全机开始菜单也存在 Antigravity.lnk，以管理员身份运行：
@@ -115,7 +115,8 @@ Antigravity-splash/
    ```
 3. **预览与调试**：
    ```powershell
-   $exe = "$env:LOCALAPPDATA\AntigravitySplash\app\AntigravitySplash.exe"
+   $install = Get-Content "$env:LOCALAPPDATA\AntigravitySplash\install-info.json" -Raw | ConvertFrom-Json
+   $exe = Join-Path $install.runtimeDir 'AntigravitySplash.exe'
    & $exe --preview
    & $exe --preview --animation antigravity --mode full --debug
    & $exe --preview --mode compact --theme dark --simulate-ready-ms 5000 --debug

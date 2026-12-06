@@ -61,6 +61,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/test-contracts.py --mcp "$PWD\AntigravitySplashMcp.exe" --state-worker $worker --launcher "$PWD\AntigravitySplash.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\tools\test-windows-install.ps1 -StateWorker $worker
 
       - name: Check hung PowerShell repair process
         shell: powershell
