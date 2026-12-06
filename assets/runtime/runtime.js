@@ -189,7 +189,7 @@
     var replayBtn = opts.replayBtn || document.getElementById('ag-browser-replay');
     var g = canvas.getContext('2d');
 
-    var appVersion = (typeof injected.version === 'string' && injected.version) ? injected.version : '3.0.4';
+    var appVersion = (typeof injected.version === 'string' && injected.version) ? injected.version : '3.1.0';
     var locale = (typeof injected.locale === 'string' && injected.locale) ? injected.locale : (navigator.language || 'zh-CN');
 
     var runtimeTimings = Object.assign({
@@ -223,7 +223,18 @@
       debugEl.style.display = showDebugOverlay ? 'block' : 'none';
     }
 
+    var safeArea = Object.freeze(Object.assign({ top: 0, right: 0, bottom: 0, left: 0 }, injected.safeArea));
     var size = { width: 1, height: 1, dpr: 1 };
+    var contextSize = Object.freeze({
+      get width() { return size.width; },
+      get height() { return size.height; },
+      get dpr() { return size.dpr; },
+      get safeArea() { return safeArea; }
+    });
+    var loadGeneration = 0;
+    var firstFramePosted = false;
+    var buttonOnly = false;
+    var pixelBudget = 2560 * 1440 * 1.5;
     var layers = [];
     var lib = global.AGSplashLib.createLib(function () { return size; }, layers);
 
@@ -275,6 +286,8 @@
       var w = customW !== undefined ? Math.max(1, Math.floor(customW)) : Math.max(1, (overlay ? overlay.clientWidth : global.innerWidth) || global.innerWidth);
       var h = customH !== undefined ? Math.max(1, Math.floor(customH)) : Math.max(1, (overlay ? overlay.clientHeight : global.innerHeight) || global.innerHeight);
       var dpr = customDpr !== undefined ? customDpr : Math.min(global.devicePixelRatio || 1, 2);
+      dpr = Math.min(dpr, Math.sqrt(pixelBudget / (w * h)));
+      if (skipHint) skipHint.style.bottom = (28 + safeArea.bottom) + 'px';
       size.width = w;
       size.height = h;
       size.dpr = dpr;
@@ -284,8 +297,8 @@
       for (var i = 0; i < layers.length; i++) {
         layers[i]._sync();
       }
-      if (currentDef && typeof currentDef.resize === 'function' && currentCtx) {
-        try { currentDef.resize({ width: w, height: h, dpr: dpr }, currentCtx); } catch (_) {}
+      if (currentDef && typeof currentDef.resize === 'function' && currentCtx && (firstFramePosted || isDevHarness)) {
+        try { currentDef.resize({ width: w, height: h, dpr: dpr, safeArea: safeArea }, currentCtx); } catch (_) {}
       }
     }
 
@@ -311,7 +324,8 @@
     function emitExitStart() {
       if (exitStartNotified) return;
       exitStartNotified = true;
-      if (!isDevHarness) postHost({ type: 'exit-start' });
+      if (!isDevHarness && skipHint) skipHint.disabled = true;
+      if (!isDevHarness) postHost({ type: 'exit-start', reason: exitReason });
     }
 
     function requestFade(durationMs, easing) {
@@ -322,7 +336,7 @@
       emitExitStart();
       if (isDevHarness) return;
       if (hasNativeHost) {
-        postHost({ type: 'fade', durationMs: dur, easing: easeName });
+        postHost({ type: 'fade', durationMs: dur, easing: easeName, reason: exitReason });
       } else {
         browserFadeActive = true;
         browserFadeStart = performance.now();
@@ -352,7 +366,12 @@
     }
 
     function triggerSkip() {
-      if (isDevHarness || finished || skipping) return;
+      if (isDevHarness || finished || skipping || exitStartNotified) return;
+      if (hasNativeHost) {
+        skipping = true;
+        postHost({ type: 'skip' });
+        return;
+      }
       skipping = true;
       exitReason = 'skipped';
       postHost({ type: 'phase', name: 'skipping', t: Math.round(timelineT) });
@@ -374,8 +393,16 @@
       } else if (msg.type === 'force-exit') {
         exitReason = (typeof msg.reason === 'string' && msg.reason) ? msg.reason : 'app-timeout';
         appReady = true;
-      } else if (msg.type === 'skip') {
-        triggerSkip();
+      } else if (msg.type === 'native-exit') {
+        finished = true;
+        loadGeneration++;
+        if (rafId) cancelAnimationFrame(rafId);
+        if (skipHint) { skipHint.disabled = true; skipHint.style.opacity = '0'; }
+      } else if (msg.type === 'first-frame-fallback' && !finished && !isFallbackActive) {
+        triggerFallback('first-frame', new Error('First frame deadline exceeded'));
+      } else if (msg.type === 'safe-area' && msg.insets) {
+        safeArea = Object.freeze(Object.assign({ top: 0, right: 0, bottom: 0, left: 0 }, msg.insets));
+        resize();
       }
     }
 
@@ -400,7 +427,7 @@
     function reportError(stage, animId, err) {
       var msg = err ? (err.stack || err.message || String(err)) : 'Unknown error';
       if (!isDevHarness) {
-        postHost({ type: 'error', stage: stage, animationId: animId || '', message: msg });
+        postHost({ type: 'error', stage: stage, animationId: animId || '', message: String(msg).slice(0, 2048) });
       }
       if (typeof opts.onError === 'function') {
         opts.onError({ stage: stage, animationId: animId || '', message: msg, error: err });
@@ -439,7 +466,13 @@
       }
 
       var fbSpec = injected.fallbackAnimation;
-      if (isFallbackActive || !fbSpec) {
+      if (isFallbackActive || !fbSpec || fbSpec.id === failedId) {
+        if (hasNativeHost && !isDevHarness) {
+          exitReason = stage === 'load' ? 'load-timeout' : (stage === 'first-frame' ? 'first-frame-timeout' : 'render-crash');
+          requestFade(200, 'easeOutCubic');
+          finishSplash(exitReason);
+          return;
+        }
         enterBlackFallback(stage + ':' + (err && err.message ? err.message : String(err)));
         return;
       }
@@ -507,7 +540,12 @@
     function loadAndStart(spec, modeToUse, isFallback) {
       if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
       cleanupCurrentAnimation();
+      var generation = ++loadGeneration;
       currentSpec = spec;
+      firstFramePosted = false;
+      buttonOnly = false;
+      if (!isDevHarness && skipHint) skipHint.disabled = true;
+      if (!isDevHarness) postHost({ type: 'animation-loading', id: spec.id, fallback: Boolean(isFallback) });
       blackFallbackMode = false;
 
       var animId = spec.id;
@@ -521,7 +559,8 @@
           for (var i = 0; i < manifest.styles.length; i++) {
             (function (st) {
               tasks.push(loadStyleTag(baseUrl.replace(/\/+$/, '') + '/' + st.replace(/^\/+/, '')).then(function (el) {
-                loadedStyles.push(el);
+                if (generation === loadGeneration) loadedStyles.push(el);
+                else el.remove();
               }));
             })(manifest.styles[i]);
           }
@@ -539,6 +578,7 @@
       }
 
       loadAllResources().then(function () {
+        if (generation !== loadGeneration) return;
         var def = global.AGSplash._getRegistered(animId);
         if (!def) {
           throw new Error('Animation script did not call AGSplash.register with id="' + animId + '"');
@@ -553,11 +593,8 @@
         var manifestFadeStart = (manifest.exit && typeof manifest.exit.fadeStartAt === 'number') ? manifest.exit.fadeStartAt : 0.64;
         fadeStartAt = (currentMode === 'minimal') ? 0 : global.AGSplashLib.clamp01(manifestFadeStart);
 
-        var showSkipHint = !(manifest.ui && manifest.ui.showSkipHint === false);
-        if (skipHint) {
-          skipHint.style.display = showSkipHint ? 'block' : 'none';
-          skipHint.style.opacity = '1';
-        }
+        buttonOnly = Boolean(manifest.ui && manifest.ui.skipBehavior === 'buttonOnly');
+        if (skipHint && isDevHarness) skipHint.style.display = 'none';
 
         resize();
 
@@ -565,7 +602,7 @@
           root: animRoot,
           canvas: canvas,
           g: g,
-          size: size,
+          size: contextSize,
           config: {
             mode: computed.actualMode,
             theme: theme,
@@ -603,7 +640,7 @@
               }
             }, preloadTimeoutMs);
             Promise.resolve().then(function () {
-              return def.preload(currentCtx);
+              if (generation === loadGeneration) return def.preload(currentCtx);
             }).then(function () {
               if (!settled) { settled = true; clearTimeout(timer); resolve(); }
             }, function (err) {
@@ -615,6 +652,7 @@
         }
 
         return preloadPromise.then(function () {
+          if (generation !== loadGeneration) return;
           try {
             if (typeof def.mount === 'function') def.mount(currentCtx);
           } catch (mErr) {
@@ -626,6 +664,7 @@
           throw pErr;
         });
       }).then(function () {
+        if (generation !== loadGeneration) return;
         // Initialize playback state (preserving appReady on fallback per SPEC §3.5)
         clockMs = 0;
         timelineT = (currentMode === 'compact') ? currentTimeline.buildStart : 0;
@@ -670,6 +709,7 @@
           renderAtTime(timelineT, 0, false);
         }
       }).catch(function (err) {
+        if (generation !== loadGeneration) return;
         var stage = (err && err._stage) ? err._stage : 'load';
         triggerFallback(stage, err);
       });
@@ -740,6 +780,7 @@
       var tl = currentTimeline;
       var breath = 0;
       var phaseP = 0;
+      var wallFadeMs = null;
 
       if (phase !== 'wait' && phase !== 'exit') {
         timelineT += scaledDt;
@@ -801,12 +842,12 @@
         }
         if (exitP >= fadeStartAt) {
           var remainRatio = Math.max(0.01, 1 - fadeStartAt);
-          var wallFadeMs = (tl.exitMs * remainRatio) / playbackRate;
-          requestFade(wallFadeMs, 'easeOutCubic');
+          wallFadeMs = (tl.exitMs * remainRatio) / playbackRate;
         }
       }
 
       var frame = buildFrame(timelineT, clockMs, scaledDt, phase, phaseT, phaseP, exitP, waitMs, breath);
+      var drawingStarted = performance.now();
       try {
         renderFrameObject(frame);
       } catch (rErr) {
@@ -814,6 +855,19 @@
         return;
       }
 
+      if (!firstFramePosted && !isDevHarness) {
+        firstFramePosted = true;
+        postHost({ type: 'first-frame', animationId: currentSpec.id, mode: currentMode,
+          renderMs: performance.now() - drawingStarted, skipBehavior: buttonOnly ? 'buttonOnly' : 'anywhere' });
+        if (skipHint && !exitStartNotified) {
+          var ui = currentSpec.manifest && currentSpec.manifest.ui;
+          skipHint.textContent = /^zh/i.test(locale) ? '跳过' : 'Skip';
+          skipHint.style.display = buttonOnly || !(ui && ui.showSkipHint === false) ? 'block' : 'none';
+          skipHint.style.opacity = '1';
+          skipHint.disabled = false;
+        }
+      }
+      if (wallFadeMs !== null) requestFade(wallFadeMs, 'easeOutCubic');
       updateDebugHud(renderStartMs);
 
       if (phase === 'exit' && exitP >= 1 && !browserFadeActive) {
@@ -871,12 +925,13 @@
     if (!isDevHarness) {
       var handleViewportResize = function () {
         resize();
-        if (currentDef && currentCtx && !finished) {
+        if (firstFramePosted && currentDef && currentCtx && !finished) {
           var br = (phase === 'wait')
             ? Math.sin((waitMs / Math.max(200, runtimeTimings.breathPeriodMs)) * Math.PI * 2)
             : 0;
           var frame = buildFrame(timelineT, clockMs, 16.67, phase, phaseT, 0, exitP, waitMs, br);
-          renderFrameObject(frame);
+          try { renderFrameObject(frame); }
+          catch (err) { triggerFallback('render', err); }
         }
       };
       global.addEventListener('resize', handleViewportResize);
@@ -887,12 +942,18 @@
         } catch (_) {}
       }
       global.addEventListener('keydown', function (e) {
-        if (e.key === 'Escape' || e.key === ' ') {
+        if (e.key === 'Escape' || (e.key === ' ' && e.target !== skipHint && !(firstFramePosted && buttonOnly))) {
           e.preventDefault();
           triggerSkip();
         }
       });
-      if (overlay) overlay.addEventListener('click', triggerSkip);
+      if (skipHint) skipHint.addEventListener('click', function (e) {
+        e.stopPropagation();
+        triggerSkip();
+      });
+      if (overlay) overlay.addEventListener('click', function () {
+        if (!firstFramePosted || !buttonOnly) triggerSkip();
+      });
       if (replayBtn) {
         replayBtn.addEventListener('click', function () {
           if (injected.resolvedAnimation) loadAndStart(injected.resolvedAnimation, currentMode, false);
@@ -906,7 +967,9 @@
         });
       }
       global.addEventListener('error', function (ev) {
-        if (!finished && !blackFallbackMode) {
+        if (finished || blackFallbackMode || !currentSpec || !currentSpec.baseUrl || !ev.filename) return;
+        var packageBase = currentSpec.baseUrl.replace(/\/+$/, '') + '/';
+        if (ev.filename.indexOf(packageBase) === 0) {
           triggerFallback('load', ev.error || new Error(ev.message || 'Script error'));
         }
       });

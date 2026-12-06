@@ -2,6 +2,9 @@ import Foundation
 
 enum SplashPaths {
     static let dataDir: URL = {
+        if let path = ProcessInfo.processInfo.environment["AG_SPLASH_DATA_DIR"], !path.isEmpty {
+            return URL(fileURLWithPath: path, isDirectory: true)
+        }
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
         return base.appendingPathComponent("AntigravitySplash", isDirectory: true)
@@ -13,7 +16,8 @@ enum SplashPaths {
     static let agentLogURL: URL = logsDir.appendingPathComponent("agent.log")
     static let runsJsonlURL: URL = logsDir.appendingPathComponent("runs.jsonl")
     static let userConfigURL: URL = dataDir.appendingPathComponent("splash-config.json")
-    static let configLockURL: URL = dataDir.appendingPathComponent(".config.lock")
+    static let configLockURL: URL = dataDir.deletingLastPathComponent()
+        .appendingPathComponent("." + dataDir.lastPathComponent + ".config.lock")
     static let splashLockURL: URL = dataDir.appendingPathComponent(".splash.lock")
     static let stateURL: URL = dataDir.appendingPathComponent("state.json")
     static let installInfoURL: URL = dataDir.appendingPathComponent("install-info.json")
@@ -81,7 +85,7 @@ enum SplashPaths {
         if let s = try? String(contentsOf: verFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
             return s
         }
-        return "3.0.4"
+        return "3.1.0"
     }
 }
 
@@ -157,15 +161,44 @@ final class SplashLogger {
     }
 }
 
+enum FileLockError: String, LocalizedError {
+    case timeout = "LOCK_TIMEOUT"
+    case unavailable = "LOCK_FAILED"
+    var errorDescription: String? {
+        self == .timeout ? "Timed out acquiring the write lock." : "Could not acquire the write lock."
+    }
+}
+
+func withFileLock<T>(_ url: URL, _ body: () throws -> T) throws -> T {
+    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let fd = open(url.path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
+    guard fd >= 0 else { throw FileLockError.unavailable }
+    defer { close(fd) }
+    let deadline = DispatchTime.now().uptimeNanoseconds + 3_000_000_000
+    while flock(fd, LOCK_EX | LOCK_NB) != 0 {
+        guard errno == EWOULDBLOCK || errno == EINTR else { throw FileLockError.unavailable }
+        guard DispatchTime.now().uptimeNanoseconds < deadline else { throw FileLockError.timeout }
+        usleep(20_000)
+    }
+    defer { flock(fd, LOCK_UN) }
+    return try body()
+}
+
 func writeFileAtomically(content: String, to url: URL) throws {
+    try writeDataAtomically(Data(content.utf8), to: url)
+}
+
+func writeDataAtomically(_ data: Data, to url: URL, beforeReplace: () throws -> Void = {}) throws {
     let dir = url.deletingLastPathComponent()
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    let tmp = dir.appendingPathComponent(".\(url.lastPathComponent).tmp.\(ProcessInfo.processInfo.processIdentifier).\(UUID().uuidString.prefix(6))")
-    guard let data = content.data(using: .utf8) else { return }
-    try data.write(to: tmp, options: .atomic)
-    if FileManager.default.fileExists(atPath: url.path) {
-        _ = try FileManager.default.replaceItemAt(url, withItemAt: tmp)
-    } else {
-        try FileManager.default.moveItem(at: tmp, to: url)
-    }
+    let tmp = dir.appendingPathComponent(".\(url.lastPathComponent).tmp.\(UUID().uuidString)")
+    let fd = open(tmp.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+    guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    defer { try? FileManager.default.removeItem(at: tmp) }
+    let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    try file.write(contentsOf: data)
+    try file.synchronize()
+    try file.close()
+    try beforeReplace()
+    guard rename(tmp.path, url.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
 }

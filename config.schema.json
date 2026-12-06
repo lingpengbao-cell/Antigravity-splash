@@ -253,6 +253,14 @@
           "x-title": { "zh-CN": "最长等待应用时间", "en": "Max wait for app" },
           "x-description": { "zh-CN": "超过此时长仍未检测到窗口时自动退场", "en": "Exit automatically if the app window is not detected within this duration" }
         },
+        "firstFrameTimeoutMs": {
+          "type": "integer",
+          "default": 1500,
+          "minimum": 500,
+          "maximum": 5000,
+          "x-title": { "zh-CN": "首帧等待上限", "en": "First frame deadline" },
+          "x-description": { "zh-CN": "动画首帧的等待时间（毫秒）", "en": "Time budget for drawing the first frame in milliseconds" }
+        },
         "watchdogMs": {
           "type": "integer",
           "default": 15000,

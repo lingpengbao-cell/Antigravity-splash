@@ -6,6 +6,8 @@ using System.IO;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 using System.Threading;
 using System.Web.Script.Serialization;
 using Microsoft.Win32;
@@ -52,6 +54,7 @@ namespace AntigravitySplashLauncher
         // 30-second cache for shortcut status (SPEC §6.3)
         private static Dictionary<string, object> _cachedStatus = null;
         private static DateTime _cachedStatusTime = DateTime.MinValue;
+        private static bool _uninstallQueued;
 
         public static int Main(string[] args)
         {
@@ -60,12 +63,12 @@ namespace AntigravitySplashLauncher
             Log.InitMcp();
 
             string line;
-            while ((line = Console.ReadLine()) != null)
+            while (!_uninstallQueued && (line = Console.ReadLine()) != null)
             {
                 if (string.IsNullOrWhiteSpace(line)) continue;
                 HandleLine(line);
             }
-            Log.Info("AntigravitySplashMcp exiting (stdin EOF).");
+            Log.Info("AntigravitySplashMcp exiting.");
             return 0;
         }
 
@@ -115,7 +118,10 @@ namespace AntigravitySplashLauncher
                         WriteResponse(id, HandleResourcesList(), 0, null);
                         break;
                     case "resources/read":
-                        WriteResponse(id, HandleResourcesRead(@params), 0, null);
+                        if (GetStr(@params, "uri", "") != ManagerUiUri)
+                            WriteResponse(id, null, -32602, "Unknown resource URI");
+                        else
+                            WriteResponse(id, HandleResourcesRead(@params), 0, null);
                         break;
                     default:
                         WriteResponse(id, null, -32601, "Method not found: " + method);
@@ -238,145 +244,34 @@ namespace AntigravitySplashLauncher
             };
         }
 
-        private static Dictionary<string, object> MakeTool(string name, string title, string desc, Dictionary<string, object> props, Dictionary<string, object> meta)
-        {
-            return new Dictionary<string, object>
-            {
-                { "name", name },
-                { "title", title },
-                { "description", desc },
-                { "inputSchema", new Dictionary<string, object>
-                    {
-                        { "type", "object" },
-                        { "properties", props ?? new Dictionary<string, object>() }
-                    }
-                },
-                { "_meta", meta }
-            };
-        }
+        private static readonly List<object> ToolContract = LoadToolContract();
 
-        private static Dictionary<string, object> BothMeta()
+        private static List<object> LoadToolContract()
         {
-            return new Dictionary<string, object>
+            try
             {
-                { "ui", new Dictionary<string, object>
-                    {
-                        { "visibility", new[] { "model", "app" } }
-                    }
-                }
-            };
+                string path = Path.Combine(Paths.RuntimeDir, "mcp-contract.json");
+                if (!File.Exists(path)) path = Path.Combine(Paths.ToolsDir, "mcp-contract.json");
+                var contract = Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(path, Encoding.UTF8));
+                if (GetInt(contract, "version", -1) != 1) throw new InvalidDataException("Unsupported MCP contract.");
+                return SchemaValidator.AsObjectList(contract["tools"]);
+            }
+            catch (Exception ex) { Log.Error("Could not load MCP contract: " + ex.Message); }
+            return new List<object>();
         }
 
         private static Dictionary<string, object> HandleToolsList()
         {
-            var entryMeta = new Dictionary<string, object>
+            return new Dictionary<string, object> { { "tools", ToolContract } };
+        }
+
+        private static Dictionary<string, object> ToolFailure(string code, string message, string path = "")
+        {
+            return ToolResult(message, new Dictionary<string, object>
             {
-                { "ui", new Dictionary<string, object> { { "resourceUri", ManagerUiUri } } },
-                { "com.google.antigravity/ui", new Dictionary<string, object>
-                    {
-                        { "entrypoints", new object[]
-                            {
-                                new Dictionary<string, object> { { "type", "aux_pane" }, { "title", "开机动画" } },
-                                new Dictionary<string, object> { { "type", "global" }, { "title", "开机动画" } }
-                            }
-                        }
-                    }
-                }
-            };
-
-            var tools = new object[]
-            {
-                MakeTool("open_splash_manager", "开机动画", "打开 Antigravity 开机动画管理面板。",
-                    new Dictionary<string, object>
-                    {
-                        { "tab", new Dictionary<string, object> { { "type", "string" }, { "enum", new[] { "overview", "stats", "animations", "settings", "maintenance" } } } }
-                    }, entryMeta),
-
-                MakeTool("splash_get_overview", "获取开机动画概览", "获取总开关、版本、当前动画、播放模式、主题、最近一次启动结果和快捷方式状态。",
-                    null, BothMeta()),
-
-                MakeTool("splash_get_stats", "获取冷启动统计", "获取冷启动历史记录、耗时统计汇总和自动优化建议。",
-                    new Dictionary<string, object>
-                    {
-                        { "limit", new Dictionary<string, object> { { "type", "integer" }, { "minimum", 1 }, { "maximum", 1000 } } },
-                        { "animationId", new Dictionary<string, object> { { "type", "string" } } }
-                    }, BothMeta()),
-
-                MakeTool("splash_get_config", "获取配置", "获取生效配置、用户配置、默认配置，可选附带 config.schema.json。",
-                    new Dictionary<string, object>
-                    {
-                        { "includeSchema", new Dictionary<string, object> { { "type", "boolean" } } }
-                    }, BothMeta()),
-
-                MakeTool("splash_update_config", "更新配置", "使用 JSON Merge Patch 校验并原子更新配置，有错误时整体不写入。",
-                    new Dictionary<string, object>
-                    {
-                        { "patch", new Dictionary<string, object> { { "type", "object" } } },
-                        { "dryRun", new Dictionary<string, object> { { "type", "boolean" } } }
-                    }, BothMeta()),
-
-                MakeTool("splash_reset_config", "重置配置", "将指定配置节或全部配置恢复为默认值。",
-                    new Dictionary<string, object>
-                    {
-                        { "section", new Dictionary<string, object> { { "type", "string" } } }
-                    }, BothMeta()),
-
-                MakeTool("splash_list_animations", "列出动画库", "扫描内置与用户动画，返回元数据、校验状态、检查结果、参数结构和当前覆盖值。",
-                    new Dictionary<string, object>
-                    {
-                        { "includeThumbnails", new Dictionary<string, object> { { "type", "boolean" } } }
-                    }, BothMeta()),
-
-                MakeTool("splash_set_animation", "切换动画或轮换模式", "修改动画选择方式（fixed/random/sequence/daily）、当前动画和候选池。",
-                    new Dictionary<string, object>
-                    {
-                        { "selection", new Dictionary<string, object> { { "type", "string" }, { "enum", new[] { "fixed", "random", "sequence", "daily" } } } },
-                        { "active", new Dictionary<string, object> { { "type", "string" } } },
-                        { "pool", new Dictionary<string, object> { { "type", "array" }, { "items", new Dictionary<string, object> { { "type", "string" } } } } }
-                    }, BothMeta()),
-
-                MakeTool("splash_set_animation_overrides", "修改动画参数或时长", "修改指定动画的参数或时长覆盖值，或重置该动画的全部覆盖值。",
-                    new Dictionary<string, object>
-                    {
-                        { "id", new Dictionary<string, object> { { "type", "string" } } },
-                        { "timings", new Dictionary<string, object> { { "type", "object" } } },
-                        { "params", new Dictionary<string, object> { { "type", "object" } } },
-                        { "reset", new Dictionary<string, object> { { "type", "boolean" } } }
-                    }, BothMeta()),
-
-                MakeTool("splash_preview", "预览开机动画", "在后台启动启动器预览动画（不等待结束），若已有预览在播放则拒绝。",
-                    new Dictionary<string, object>
-                    {
-                        { "animation", new Dictionary<string, object> { { "type", "string" } } },
-                        { "mode", new Dictionary<string, object> { { "type", "string" }, { "enum", new[] { "full", "compact", "minimal" } } } },
-                        { "theme", new Dictionary<string, object> { { "type", "string" }, { "enum", new[] { "light", "dark" } } } },
-                        { "window", new Dictionary<string, object> { { "type", "string" }, { "enum", new[] { "matchApp", "fullscreen" } } } },
-                        { "simulateReadyMs", new Dictionary<string, object> { { "type", "integer" } } },
-                        { "rate", new Dictionary<string, object> { { "type", "number" } } },
-                        { "debug", new Dictionary<string, object> { { "type", "boolean" } } }
-                    }, BothMeta()),
-
-                MakeTool("splash_repair_shortcuts", "修复快捷方式", "运行 install.ps1 -Repair 修复被 Antigravity 更新覆盖的快捷方式。",
-                    null, BothMeta()),
-
-                MakeTool("splash_open_folder", "打开相关目录", "在资源管理器中打开 data、logs、animations 或 runtime 目录。",
-                    new Dictionary<string, object>
-                    {
-                        { "target", new Dictionary<string, object> { { "type", "string" }, { "enum", new[] { "data", "logs", "animations", "runtime" } } } }
-                    }, BothMeta()),
-
-                MakeTool("splash_export_diagnostics", "导出诊断包", "打包配置、状态、日志、动画列表与系统信息（不含 WebView2 缓存）到 zip 文件。",
-                    null, BothMeta()),
-
-                MakeTool("splash_uninstall", "一键卸载", "还原桌面/开始菜单/任务栏快捷方式并卸载开机动画与插件（需 confirm=true）。",
-                    new Dictionary<string, object>
-                    {
-                        { "confirm", new Dictionary<string, object> { { "type", "boolean" } } },
-                        { "keepUserData", new Dictionary<string, object> { { "type", "boolean" } } }
-                    }, BothMeta())
-            };
-
-            return new Dictionary<string, object> { { "tools", tools } };
+                { "ok", false },
+                { "errors", new[] { new Dictionary<string, object> { { "code", code }, { "path", path }, { "message", message } } } }
+            }, true);
         }
 
         private static Dictionary<string, object> ToolResult(string summaryText, Dictionary<string, object> structured, bool isError = false)
@@ -393,7 +288,26 @@ namespace AntigravitySplashLauncher
         private static Dictionary<string, object> HandleToolsCall(Dictionary<string, object> p)
         {
             string name = GetStr(p, "name", "");
-            var args = GetDict(p, "arguments") ?? new Dictionary<string, object>();
+            var tool = ToolContract.Find(item => GetStr(item as Dictionary<string, object>, "name", "") == name)
+                as Dictionary<string, object>;
+            if (tool == null) return ToolFailure("UNKNOWN_TOOL", "未知工具。");
+            var args = GetDict(p, "arguments");
+            if (args == null && p.ContainsKey("arguments")) return ToolFailure("INVALID_ARGUMENTS", "arguments 必须是对象。");
+            args = args ?? new Dictionary<string, object>();
+            var schema = GetDict(tool, "inputSchema");
+            object required;
+            if (schema.TryGetValue("required", out required))
+            {
+                foreach (string key in SchemaValidator.AsObjectList(required))
+                {
+                    if (args.ContainsKey(key)) continue;
+                    if (name == "splash_reset_config") return ToolFailure("INVALID_SECTION", "请明确指定配置节或 all。", key);
+                    if (name == "splash_uninstall") return ToolFailure("CONFIRMATION_REQUIRED", "卸载需要二次确认。", key);
+                    return ToolFailure("INVALID_ARGUMENTS", "缺少必填参数。", key);
+                }
+            }
+            var validation = SchemaValidator.Validate(schema, args, "");
+            if (validation.Count > 0) return ToolFailure("INVALID_ARGUMENTS", validation[0].Message, validation[0].Path);
 
             switch (name)
             {
@@ -463,7 +377,7 @@ namespace AntigravitySplashLauncher
                 }
                 case "splash_reset_config":
                 {
-                    string sec = GetStr(args, "section", "all");
+                    string sec = GetStr(args, "section", "");
                     var res = SplashConfig.ResetSection(sec);
                     var errArr = new List<object>();
                     foreach (var e in res.Errors) errArr.Add(e.ToDict());
@@ -504,6 +418,16 @@ namespace AntigravitySplashLauncher
                 {
                     return HandleSetAnimationOverrides(args);
                 }
+                case "splash_reset_quarantine":
+                {
+                    string id = GetStr(args, "id", "");
+                    try
+                    {
+                        StateStore.Update(state => state.Quarantine.Remove(id));
+                        return ToolResult("已清除隔离记录。", new Dictionary<string, object> { { "ok", true }, { "id", id } });
+                    }
+                    catch (Exception ex) { return ToolFailure(ex is TimeoutException ? "LOCK_TIMEOUT" : "IO_ERROR", ex.Message); }
+                }
                 case "splash_preview":
                 {
                     return HandlePreview(args);
@@ -518,7 +442,7 @@ namespace AntigravitySplashLauncher
                 }
                 case "splash_export_diagnostics":
                 {
-                    return HandleExportDiagnostics();
+                    return HandleExportDiagnostics(GetBool(args, "redact", true));
                 }
                 case "splash_uninstall":
                 {
@@ -635,6 +559,9 @@ namespace AntigravitySplashLauncher
                     },
                     { "playCount", state.GetAnimationPlayCount(a.Id) }
                 };
+                QuarantineEntry previous;
+                if (a.Valid && state.Quarantine.TryGetValue(a.Id, out previous) && previous.Quarantined &&
+                    state.MatchingFailure(a, a.Fingerprint()) != null) entry["quarantine"] = previous.ToDict();
                 if (includeThumbnails)
                 {
                     entry["thumbnail"] = AnimationCatalog.ReadThumbnailDataUri(a);
@@ -681,14 +608,14 @@ namespace AntigravitySplashLauncher
                     }
                 };
                 var res = SplashConfig.UpdateWithPatch(patch, false);
-                return ToolResult("已清除动画 '" + id + "' 的参数覆盖。", new Dictionary<string, object> { { "ok", res.Ok }, { "config", res.Config } }, !res.Ok);
+                return ToolResult("已清除动画 '" + id + "' 的参数覆盖。", new Dictionary<string, object> { { "ok", res.Ok }, { "config", res.Config }, { "errors", res.Errors.ConvertAll(e => e.ToDict()) } }, !res.Ok);
             }
 
             var catalog = AnimationCatalog.ScanAll();
             var anim = catalog.Find(a => a.Valid && a.Id == id);
             if (anim == null)
             {
-                return ToolResult("未找到有效动画：" + id, new Dictionary<string, object> { { "ok", false } }, true);
+                return ToolFailure("INVALID_ANIMATION", "未找到有效动画。", "id");
             }
 
             var timingsIn = GetDict(args, "timings");
@@ -702,7 +629,7 @@ namespace AntigravitySplashLauncher
                 errors.AddRange(tErrs);
                 var defs = SchemaValidator.ExtractDefaults(anim.TimingsSchema);
                 var diff = DiffFromDefaults(defs, timingsIn);
-                if (diff.Count > 0) entry["timings"] = diff;
+                entry["timings"] = diff;
             }
             if (paramsIn != null && anim.ParamsSchema != null)
             {
@@ -710,7 +637,7 @@ namespace AntigravitySplashLauncher
                 errors.AddRange(pErrs);
                 var defs = SchemaValidator.ExtractDefaults(anim.ParamsSchema);
                 var diff = DiffFromDefaults(defs, paramsIn);
-                if (diff.Count > 0) entry["params"] = diff;
+                entry["params"] = diff;
             }
 
             if (errors.Count > 0)
@@ -733,7 +660,7 @@ namespace AntigravitySplashLauncher
                 }
             };
             var upd = SplashConfig.UpdateWithPatch(updatePatch, false);
-            return ToolResult(upd.Ok ? ("已保存动画 '" + id + "' 的参数设置。") : "保存失败。", new Dictionary<string, object> { { "ok", upd.Ok }, { "config", upd.Config } }, !upd.Ok);
+            return ToolResult(upd.Ok ? ("已保存动画 '" + id + "' 的参数设置。") : "保存失败。", new Dictionary<string, object> { { "ok", upd.Ok }, { "config", upd.Config }, { "errors", upd.Errors.ConvertAll(e => e.ToDict()) } }, !upd.Ok);
         }
 
         private static Dictionary<string, object> DiffFromDefaults(Dictionary<string, object> defaults, Dictionary<string, object> values)
@@ -742,19 +669,24 @@ namespace AntigravitySplashLauncher
             foreach (var kv in values)
             {
                 object defVal;
-                if (!defaults.TryGetValue(kv.Key, out defVal) || !SchemaValidator.ValuesEqual(defVal, kv.Value))
-                {
-                    diff[kv.Key] = kv.Value;
-                }
+                bool keep = !defaults.TryGetValue(kv.Key, out defVal) || !SchemaValidator.ValuesEqual(defVal, kv.Value);
+                diff[kv.Key] = keep ? kv.Value : null;
             }
             return diff;
         }
 
         private static Dictionary<string, object> HandlePreview(Dictionary<string, object> args)
         {
+            try { return StateStore.WithWriteLock("Local\\AntigravitySplashPreviewRequest", () => StartPreview(args)); }
+            catch (TimeoutException) { return ToolFailure("PREVIEW_BUSY", "当前有动画正在播放。"); }
+            catch (Exception ex) { return ToolFailure("PREVIEW_START_FAILED", ex.Message); }
+        }
+
+        private static Dictionary<string, object> StartPreview(Dictionary<string, object> args)
+        {
             if (!File.Exists(Paths.LauncherExePath))
             {
-                return ToolResult("未找到启动器程序：" + Paths.LauncherExePath, new Dictionary<string, object> { { "ok", false } }, true);
+                return ToolFailure("PREVIEW_START_FAILED", "未找到启动器程序：" + Paths.LauncherExePath);
             }
 
             // Check if another splash/preview is already running
@@ -763,10 +695,25 @@ namespace AntigravitySplashLauncher
             {
                 if (!createdNew)
                 {
-                    return ToolResult("预览正在播放，请等待当前预览结束后再试。", new Dictionary<string, object> { { "ok", false }, { "busy", true } }, true);
+                    return ToolFailure("PREVIEW_BUSY", "当前有动画正在播放。");
                 }
             }
 
+            string reservation = Path.Combine(Paths.DataDir, ".preview.pid");
+            if (File.Exists(reservation))
+            {
+                int pid;
+                if (int.TryParse(File.ReadAllText(reservation), out pid))
+                {
+                    try
+                    {
+                        using (var running = Process.GetProcessById(pid))
+                            if (!running.HasExited && running.ProcessName == "AntigravitySplash")
+                                return ToolFailure("PREVIEW_BUSY", "当前有动画正在播放。");
+                    }
+                    catch (ArgumentException) { }
+                }
+            }
             var cliArgs = new List<string> { "--preview" };
             string anim = GetStr(args, "animation", "");
             if (!string.IsNullOrWhiteSpace(anim)) { cliArgs.Add("--animation"); cliArgs.Add(anim.Trim()); }
@@ -787,7 +734,7 @@ namespace AntigravitySplashLauncher
                 if (SchemaValidator.TryGetNumber(args["rate"], out rate) && rate > 0.05 && rate <= 10.0)
                 {
                     cliArgs.Add("--rate");
-                    cliArgs.Add(rate.ToString("0.##", CultureInfo.InvariantCulture));
+                    cliArgs.Add(rate.ToString("R", CultureInfo.InvariantCulture));
                 }
             }
             if (GetBool(args, "debug", false)) cliArgs.Add("--debug");
@@ -799,7 +746,12 @@ namespace AntigravitySplashLauncher
                 WorkingDirectory = Paths.RuntimeDir,
                 UseShellExecute = false
             };
-            Process.Start(psi);
+            using (var child = Process.Start(psi))
+            {
+                if (child == null) return ToolFailure("PREVIEW_START_FAILED", "未能启动预览。");
+                try { StateStore.WriteAtomic(reservation, child.Id.ToString(CultureInfo.InvariantCulture)); }
+                catch (Exception ex) { Log.Warn("Could not persist preview reservation: " + ex.Message); }
+            }
             return ToolResult("已启动开机动画预览。", new Dictionary<string, object> { { "ok", true }, { "args", cliArgs.ToArray() } });
         }
 
@@ -812,12 +764,13 @@ namespace AntigravitySplashLauncher
             }
 
             string output;
-            int code = RunPowerShell(scriptPath, "-Repair", 60000, out output);
-            _cachedStatus = null; // invalidate cache
-            var status = GetShortcutStatus(true);
-            bool ok = code == 0;
-            return ToolResult(ok ? "快捷方式修复完成。" : ("快捷方式修复失败（退出码 " + code + "）。"),
-                new Dictionary<string, object> { { "ok", ok }, { "exitCode", code }, { "output", output }, { "status", status } }, !ok);
+            int code;
+            try { code = RunPowerShell(scriptPath, "-Repair", 15000, out output); }
+            catch (Exception ex) { return ToolFailure("PROCESS_FAILED", ex.Message); }
+            _cachedStatus = null;
+            if (code == -1) return ToolFailure("PROCESS_TIMEOUT", output);
+            if (code != 0) return ToolFailure("PROCESS_FAILED", "修复进程退出码为 " + code + "。");
+            return ToolResult("快捷方式修复完成。", new Dictionary<string, object> { { "ok", true }, { "exitCode", code }, { "output", output } });
         }
 
         private static Dictionary<string, object> HandleOpenFolder(Dictionary<string, object> args)
@@ -836,89 +789,103 @@ namespace AntigravitySplashLauncher
             return ToolResult("已打开目录：" + path, new Dictionary<string, object> { { "ok", true }, { "target", target }, { "path", path } });
         }
 
-        private static Dictionary<string, object> HandleExportDiagnostics()
+        private static Dictionary<string, object> HandleExportDiagnostics(bool redact)
         {
-            Directory.CreateDirectory(Paths.DiagnosticsDir);
-            string ts = DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
-            string zipPath = Path.Combine(Paths.DiagnosticsDir, "diag-" + ts + ".zip");
-            string staging = Path.Combine(Path.GetTempPath(), "agsplash-diag-" + Guid.NewGuid().ToString("N").Substring(0, 8));
-            Directory.CreateDirectory(staging);
-
+            var id = Guid.NewGuid().ToString("N");
+            string zipPath = Path.Combine(Paths.DiagnosticsDir, "diag-" + id + ".zip");
+            string temporary = Path.Combine(Paths.DiagnosticsDir, ".diag-" + id + ".zip");
+            string staging = Path.Combine(Paths.DiagnosticsDir, ".staging-" + id);
             try
             {
-                CopyIfExists(Paths.UserConfigPath, Path.Combine(staging, "splash-config.json"));
-                CopyIfExists(Paths.StatePath, Path.Combine(staging, "state.json"));
-                CopyIfExists(Paths.InstallInfoPath, Path.Combine(staging, "install-info.json"));
-                CopyIfExists(Paths.LastRunLogPath, Path.Combine(staging, "last-run.log"));
-                CopyIfExists(Paths.McpLogPath, Path.Combine(staging, "mcp.log"));
-                CopyIfExists(Paths.RunsJsonlPath, Path.Combine(staging, "runs.jsonl"));
-                CopyIfExists(Paths.LintCachePath, Path.Combine(staging, "lint-cache.json"));
-
+                Directory.CreateDirectory(staging);
+                var files = new List<string> { "diagnostics.json" };
+                foreach (string source in new[] { Paths.UserConfigPath, Paths.StatePath, Paths.InstallInfoPath,
+                         Paths.LastRunLogPath, Paths.McpLogPath, Paths.RunsJsonlPath, Paths.LintCachePath })
+                {
+                    if (!File.Exists(source)) continue;
+                    string name = Path.GetFileName(source);
+                    string text = File.ReadAllText(source, Encoding.UTF8);
+                    if (redact) text = RedactDiagnostics(text);
+                    File.WriteAllText(Path.Combine(staging, name), text, new UTF8Encoding(false));
+                    files.Add(name);
+                }
                 var envInfo = new Dictionary<string, object>
                 {
-                    { "exportedAt", DateTime.UtcNow.ToString("o") },
-                    { "runtimeVersion", Paths.AppVersion },
-                    { "pluginVersion", ReadPluginVersion() },
-                    { "osVersion", Environment.OSVersion.ToString() },
-                    { "is64Bit", Environment.Is64BitOperatingSystem },
-                    { "webView2Version", DetectWebView2Version() },
-                    { "animations", BuildAnimationList(false) },
-                    { "shortcuts", GetShortcutStatus(true) }
+                    { "platform", "windows" }, { "version", Paths.AppVersion },
+                    { "osVersion", Environment.OSVersion.ToString() }, { "files", files }, { "redacted", redact }
                 };
                 File.WriteAllText(Path.Combine(staging, "diagnostics.json"),
                     JsonFormatter.Format(Json.Serialize(envInfo)), new UTF8Encoding(false));
-
-                if (File.Exists(zipPath)) File.Delete(zipPath);
-                ZipFile.CreateFromDirectory(staging, zipPath);
+                ZipFile.CreateFromDirectory(staging, temporary);
+                File.Move(temporary, zipPath);
+                return ToolResult("已导出诊断包。", new Dictionary<string, object>
+                {
+                    { "ok", true }, { "path", zipPath }, { "files", files }, { "redacted", redact }
+                });
             }
+            catch (Exception ex) { return ToolFailure("IO_ERROR", ex.Message); }
             finally
             {
-                try { Directory.Delete(staging, true); } catch { }
+                try { Directory.Delete(staging, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                try { File.Delete(temporary); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             }
+        }
 
-            try
+        private static string RedactDiagnostics(string text)
+        {
+            string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (!string.IsNullOrEmpty(profile))
             {
-                Process.Start(new ProcessStartInfo { FileName = "explorer.exe", Arguments = "/select,\"" + zipPath + "\"", UseShellExecute = true });
+                text = Regex.Replace(text, Regex.Escape(profile), "~", RegexOptions.IgnoreCase);
+                text = Regex.Replace(text, Regex.Escape(profile.Replace("\\", "\\\\")), "~", RegexOptions.IgnoreCase);
             }
-            catch { }
-
-            return ToolResult("已导出诊断包：" + zipPath, new Dictionary<string, object> { { "ok", true }, { "path", zipPath } });
+            text = Regex.Replace(text, @"(?i)([a-z]:[\\/]+Users[\\/]+)[^\\/\s""']+", "$1<redacted>");
+            return Regex.Replace(text, @"(?m)( args=)[^\r\n]*", "$1<redacted>");
         }
 
         private static Dictionary<string, object> HandleUninstall(Dictionary<string, object> args)
         {
-            if (!GetBool(args, "confirm", false))
-            {
-                return ToolResult("卸载需要传入 confirm=true 确认。", new Dictionary<string, object> { { "ok", false } }, true);
-            }
-            bool keepUserData = GetBool(args, "keepUserData", false);
-            string srcScript = Path.Combine(Paths.ToolsDir, "uninstall.ps1");
-            if (!File.Exists(srcScript))
-            {
-                return ToolResult("未找到卸载脚本：" + srcScript, new Dictionary<string, object> { { "ok", false } }, true);
-            }
+            if (!GetBool(args, "confirm", false)) return ToolFailure("CONFIRMATION_REQUIRED", "卸载需要二次确认。");
+            bool keep = GetBool(args, "keepUserData", false);
+            string script = Path.Combine(Paths.ToolsDir, "uninstall.ps1");
+            if (!File.Exists(script)) return ToolFailure("PROCESS_FAILED", "找不到卸载脚本。");
+            string temporary = Path.Combine(Path.GetTempPath(), "ag-splash-uninstall-" + Guid.NewGuid().ToString("N") + ".ps1");
             try
             {
-                string tmpScript = Path.Combine(Path.GetTempPath(), "ag-splash-uninstall-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".ps1");
-                File.Copy(srcScript, tmpScript, true);
-                string extraFlags = keepUserData ? "-RemoveAll -KeepUserConfig" : "-RemoveAll";
-                string psCmd = "Start-Sleep -Seconds 1; & '" + tmpScript.Replace("'", "''") + "' " + extraFlags + "; Remove-Item -Path '" + tmpScript.Replace("'", "''") + "' -Force -ErrorAction SilentlyContinue";
-                var psi = new ProcessStartInfo
+                File.Copy(script, temporary, false);
+                int currentPid;
+                using (var current = Process.GetCurrentProcess()) currentPid = current.Id;
+                string literalPath = "'" + temporary.Replace("'", "''") + "'";
+                string cleanup = "$scriptPath=" + literalPath + "; try { " +
+                    "Wait-Process -Id " + currentPid.ToString(CultureInfo.InvariantCulture) + " -Timeout 10 -ErrorAction SilentlyContinue; " +
+                    "if (Get-Process -Id " + currentPid.ToString(CultureInfo.InvariantCulture) + " -ErrorAction SilentlyContinue) { exit 1 }; " +
+                    "& $scriptPath " + (keep ? "-RemoveAll -KeepUserConfig" : "-RemoveAll") +
+                    " } finally { Remove-Item -LiteralPath $scriptPath -Force -ErrorAction SilentlyContinue }";
+                string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(cleanup));
+                using (var process = Process.Start(new ProcessStartInfo
                 {
-                    FileName = "powershell.exe",
-                    Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command \"" + psCmd.Replace("\"", "\\\"") + "\"",
+                    FileName = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"),
+                    Arguments = "-NoProfile -ExecutionPolicy Bypass -EncodedCommand " + encoded,
                     UseShellExecute = false,
                     CreateNoWindow = true
-                };
-                Process.Start(psi);
-                return ToolResult("已启动后台一键卸载（将自动还原桌面、开始菜单与任务栏快捷方式并移除插件），请稍候 2 秒后重启 Antigravity。",
-                    new Dictionary<string, object> { { "ok", true }, { "keepUserData", keepUserData } });
+                }))
+                {
+                    if (process == null) throw new IOException("Could not start uninstaller.");
+                }
+                _uninstallQueued = true;
+                return ToolResult("已安排卸载，插件后台退出后开始清理。",
+                    new Dictionary<string, object> { { "ok", true }, { "keepUserData", keep }, { "pending", true } });
             }
-            catch (Exception ex)
+            catch (Exception ex) { return ToolFailure("PROCESS_FAILED", ex.Message); }
+            finally
             {
-                return ToolResult("启动卸载程序失败：" + ex.Message, new Dictionary<string, object> { { "ok", false } }, true);
+                if (!_uninstallQueued)
+                {
+                    try { File.Delete(temporary); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                }
             }
         }
+
 
         private static Dictionary<string, object> GetShortcutStatus(bool forceRefresh)
         {
@@ -962,7 +929,7 @@ namespace AntigravitySplashLauncher
             output = "";
             var psi = new ProcessStartInfo
             {
-                FileName = "powershell.exe",
+                FileName = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"),
                 Arguments = "-NoProfile -ExecutionPolicy Bypass -File \"" + scriptPath + "\" " + extraArgs,
                 UseShellExecute = false,
                 CreateNoWindow = true,
@@ -973,15 +940,17 @@ namespace AntigravitySplashLauncher
             };
             using (var proc = Process.Start(psi))
             {
-                string stdout = proc.StandardOutput.ReadToEnd();
-                string stderr = proc.StandardError.ReadToEnd();
-                if (!proc.WaitForExit(timeoutMs))
+                var stdout = proc.StandardOutput.ReadToEndAsync();
+                var stderr = proc.StandardError.ReadToEndAsync();
+                var clock = Stopwatch.StartNew();
+                if (!proc.WaitForExit(timeoutMs) ||
+                    !Task.WaitAll(new Task[] { stdout, stderr }, Math.Max(0, timeoutMs - (int)clock.ElapsedMilliseconds)))
                 {
                     try { proc.Kill(); } catch { }
                     output = "Timed out after " + timeoutMs + "ms";
                     return -1;
                 }
-                output = (stdout + "\n" + stderr).Trim();
+                output = (stdout.Result + "\n" + stderr.Result).Trim();
                 return proc.ExitCode;
             }
         }

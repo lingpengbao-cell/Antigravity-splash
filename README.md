@@ -1,4 +1,4 @@
-# Antigravity 开机动画启动器 & 插件（v3.0.4）
+# Antigravity 开机动画启动器 & 插件（v3.1.0）
 
 面向 **Antigravity 2.0 桌面端** 的无损原生开机动画启动器与管理插件：完全不修改宿主 `app.asar`，抗客户端自动更新，支持 **Windows 10/11（x64）** 与 **macOS 12+（arm64 / x86_64）**。
 
@@ -15,7 +15,7 @@
 
 ## 核心特性
 
-- **内置 MCP App 管理面板（v3）**：零外部运行时依赖的原生 stdio MCP 服务端（Windows C# / macOS Swift），提供 14 个工具与自包含交互式面板（`ui://antigravity-splash/manager.html`），支持在 Antigravity 侧边栏（`aux_pane`）与左侧导航全页（`global`）中直接切换动画、可视化调参（常用设置分段按钮 + 条件显隐 + 高级设置折叠 + 系统「减少动态效果」实时联动）、实时预览、查看冷启动耗时趋势、导出诊断包以及**面板内一键卸载**。
+- **内置 MCP App 管理面板（v3）**：零外部运行时依赖的原生 stdio MCP 服务端（Windows C# / macOS Swift），提供 15 个工具与自包含交互式面板（`ui://antigravity-splash/manager.html`），支持在 Antigravity 侧边栏（`aux_pane`）与左侧导航全页（`global`）中直接切换动画、可视化调参（常用设置分段按钮 + 条件显隐 + 高级设置折叠 + 系统「减少动态效果」实时联动）、实时预览、查看冷启动耗时趋势、导出诊断包以及**面板内一键卸载**。
 - **多动画包架构与内置动画库（`apiVersion = 1`）**：
   - 共享运行时（`assets/runtime/`）与动画包（`assets/animations/<id>/`）解耦，开箱内置 3 套动画：
     - `gemini-hello`（默认）：经典单线花体 Hello 书写，四边光轨汇入勾勒流光四芒星并穿入界面。
@@ -31,7 +31,7 @@
   - `compact`（精简）：跳过开场段，更快速进入主界面；`auto`（自动）可在前 3 次播放完整版后自动切换精简版。
   - `minimal`（~0.55s）：极简淡入淡出。可在设置中手动开启「遵循系统“减少动态效果”」（默认关闭），开启后若检测到系统已开启减少动态效果，播放模式会自动联动锁定为极简模式。
   - 任意时刻点击窗口或按 `Esc` / `Space` 均可平滑跳过。
-- **安全资源加载与高性能原生淡出**：Windows 采用 WebView2 虚拟主机映射（兼容旧版自动回退 inline），macOS 采用 `WKURLSchemeHandler`（`agsplash://`）配合路径穿越防护；淡出由原生端 60Hz / `NSAnimationContext` 执行。
+- **安全资源加载与高性能原生淡出**：Windows 使用发行包内的官方 x64 WebView2Loader 并拦截用户动画资源请求。macOS 使用 `WKURLSchemeHandler`（`agsplash://`）。两端校验实际资源路径，并通过原生窗口释放输入和执行淡出。
 - **外置配置 v3、Schema 校验与双端单图标体验**：用户配置统一存放在用户数据目录（不改动 macOS 原版 `.app` 签名），支持 `config.schema.json` 校验、跨进程写入锁与 v1/v2 配置自动迁移备份；Windows 端自动采集并写入 AUMID 防止任务栏双图标，macOS 端通过轻量级用户 `LaunchAgent`（`AntigravitySplashAgent`）无感监听原版 `Antigravity.app` 冷启动，彻底实现程序坞全程单图标与全入口触发。
 
 ---
@@ -40,7 +40,7 @@
 
 ```text
 Antigravity-splash/
-├── VERSION                          # 唯一版本号来源（当前 3.0.4）
+├── VERSION                          # 唯一版本号来源（当前 3.1.0）
 ├── CHANGELOG.md
 ├── README.md
 ├── 一键安装.bat / 一键卸载.bat       # Windows 零终端双击安装/卸载入口（支持优雅重启与任务栏图标还原）
@@ -62,7 +62,7 @@ Antigravity-splash/
 │   ├── ANIMATION-GUIDE.md           # 自定义动画包开发指南
 │   └── previews/                    # 内置开机动画 GIF 预览（gemini-hello.gif, antigravity.gif）
 ├── windows/
-│   ├── src/{Launcher,Mcp,Shared}/   # 模块化 C# + WebView2 COM 源码（零外部依赖）
+│   ├── src/{Launcher,Mcp,Shared}/   # 模块化 C# + WebView2 COM 源码
 │   ├── build.ps1                    # 使用系统内置 csc.exe 编译启动器与 MCP 服务
 │   ├── install.ps1                  # 部署运行时、写入 AUMID 快捷方式、部署插件，支持 -Status/-Repair
 │   └── uninstall.ps1                # 无损还原桌面/开始菜单/任务栏固定快捷方式（支持 -RemoveAll / -KeepUserConfig）

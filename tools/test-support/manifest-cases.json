@@ -1,0 +1,23 @@
+[
+  {"id": "valid-base", "accepted": true},
+  {"id": "valid-version", "patch": {"minRuntime": "v3.1.0-rc.1"}, "accepted": true},
+  {"id": "valid-button", "patch": {"ui": {"skipBehavior": "buttonOnly", "showSkipHint": false}}, "accepted": true},
+  {"id": "missing-name", "remove": ["name"], "accepted": false},
+  {"id": "missing-timings", "remove": ["timings"], "accepted": false},
+  {"id": "wrong-id", "patch": {"id": "Bad-ID"}, "accepted": false},
+  {"id": "wrong-api", "patch": {"apiVersion": 2}, "accepted": false},
+  {"id": "boolean-api", "patch": {"apiVersion": true}, "accepted": false},
+  {"id": "new-runtime", "patch": {"minRuntime": "3.1.1"}, "accepted": false},
+  {"id": "invalid-runtime", "patch": {"minRuntime": "latest"}, "accepted": false},
+  {"id": "unsafe-path", "patch": {"entry": "../escape.js"}, "accepted": false},
+  {"id": "alternate-path", "patch": {"entry": "C:outside.js"}, "accepted": false},
+  {"id": "absent-entry", "patch": {"entry": "missing.js"}, "accepted": false},
+  {"id": "empty-entry", "emptyEntry": true, "accepted": false},
+  {"id": "bad-style", "patch": {"styles": ["../style.css"]}, "accepted": false},
+  {"id": "bad-thumbnail", "patch": {"thumbnail": "does-not-exist.png"}, "accepted": false},
+  {"id": "bad-mode", "patch": {"modes": ["full", false]}, "accepted": false},
+  {"id": "bad-default", "patch": {"timings": {"type": "object", "properties": {"delay": {"type": "integer", "default": 11, "maximum": 10}}}}, "accepted": false},
+  {"id": "bad-button", "patch": {"ui": {"skipBehavior": "background"}}, "accepted": false},
+  {"id": "bad-preload", "patch": {"preload": {"timeoutMs": 10000}}, "accepted": false},
+  {"id": "pulse-dots", "duplicate": true, "accepted": false}
+]

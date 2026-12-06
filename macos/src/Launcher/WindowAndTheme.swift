@@ -101,12 +101,24 @@ enum MacAppLocator {
     private static let minWidth: CGFloat = 400
     private static let minHeight: CGFloat = 300
 
+    static func resolveTargetAppURL(config: SplashConfig) -> URL {
+        if !config.macAppPath.isEmpty { return URL(fileURLWithPath: config.macAppPath) }
+        if !config.macBundleId.isEmpty,
+           let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: config.macBundleId) { return url }
+        let system = URL(fileURLWithPath: "/Applications/Antigravity.app")
+        let personal = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Antigravity.app")
+        if !FileManager.default.fileExists(atPath: system.path), FileManager.default.fileExists(atPath: personal.path) {
+            return personal
+        }
+        return system
+    }
+
     // M3: Resolve bundle ID from config -> Info.plist of macAppPath -> empty (fallback to name)
     static func resolveTargetBundleId(config: SplashConfig) -> String {
         let configured = config.macBundleId.trimmingCharacters(in: .whitespacesAndNewlines)
         if !configured.isEmpty { return configured }
 
-        let plistURL = URL(fileURLWithPath: config.macAppPath).appendingPathComponent("Contents/Info.plist")
+        let plistURL = resolveTargetAppURL(config: config).appendingPathComponent("Contents/Info.plist")
         if let data = try? Data(contentsOf: plistURL),
            let plist = (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [String: Any],
            let bid = plist["CFBundleIdentifier"] as? String,
@@ -187,36 +199,6 @@ enum MacAppLocator {
             }
         }
         return best
-    }
-
-    static func windowStillExists(windowNumber: Int, ownerPID: pid_t) -> DetectedMacWindow? {
-        guard let infoList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
-            return nil
-        }
-        for item in infoList {
-            let num = (item[kCGWindowNumber as String] as? NSNumber)?.intValue ?? -1
-            let pid = pid_t((item[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? -1)
-            guard num == windowNumber, pid == ownerPID else { continue }
-            guard let boundsDict = item[kCGWindowBounds as String] as? NSDictionary,
-                  let cgRect = CGRect(dictionaryRepresentation: boundsDict),
-                  cgRect.width >= minWidth, cgRect.height >= minHeight else { continue }
-
-            let nsRect = cgRectToNSRect(cgRect)
-            let screen = bestMatchingScreen(for: nsRect) ?? NSScreen.main ?? NSScreen.screens.first
-            let isFull = screen.map { isWindowFullScreen(nsRect, on: $0) } ?? false
-            let effectiveNSRect = (isFull ? screen?.frame : nil) ?? nsRect
-            let isMax = !isFull && (screen.map { rectsClose(nsRect, $0.visibleFrame, tolerance: 8) } ?? false)
-            return DetectedMacWindow(
-                windowNumber: num,
-                ownerPID: pid,
-                cgRect: cgRect,
-                nsRect: effectiveNSRect,
-                isMaximized: isMax,
-                isFullScreen: isFull,
-                monitorId: screen.map { screenIdentifier($0) } ?? ""
-            )
-        }
-        return nil
     }
 
     // M6: Focus via readiness-detected PID

@@ -39,6 +39,7 @@ final class SplashAgentDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func handleAppLaunch(_ notification: Notification) {
+        let observedNs = DispatchTime.now().uptimeNanoseconds
         guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else {
             return
         }
@@ -79,7 +80,7 @@ final class SplashAgentDelegate: NSObject, NSApplicationDelegate {
         }
 
         lastTriggerTime = now
-        spawnSplash(targetPid: pid, eventName: eventName)
+        spawnSplash(targetPid: pid, eventName: eventName, observedNs: observedNs)
     }
 
     @objc private func handleAppTerminate(_ notification: Notification) {
@@ -92,7 +93,7 @@ final class SplashAgentDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func spawnSplash(targetPid: pid_t, eventName: String) {
+    private func spawnSplash(targetPid: pid_t, eventName: String, observedNs: UInt64) {
         let launcherURL = SplashPaths.launcherExeURL
         guard FileManager.default.isExecutableFile(atPath: launcherURL.path) else {
             SplashLogger.shared.error("Launcher executable not found at \(launcherURL.path)")
@@ -100,7 +101,7 @@ final class SplashAgentDelegate: NSObject, NSApplicationDelegate {
         }
         let task = Process()
         task.executableURL = launcherURL
-        task.arguments = ["--from-agent", "--target-pid", "\(targetPid)"]
+        task.arguments = ["--from-agent", "--target-pid", "\(targetPid)", "--host-observed-ns", String(observedNs)]
         do {
             try task.run()
             SplashLogger.shared.info("Triggered splash on \(eventName) for pid=\(targetPid) -> splashPid=\(task.processIdentifier)")
@@ -112,7 +113,7 @@ final class SplashAgentDelegate: NSObject, NSApplicationDelegate {
     private func resolveTargetBundleId(config: SplashConfig) -> String {
         let configured = config.macBundleId.trimmingCharacters(in: .whitespacesAndNewlines)
         if !configured.isEmpty { return configured }
-        let plistURL = URL(fileURLWithPath: config.macAppPath).appendingPathComponent("Contents/Info.plist")
+        let plistURL = URL(fileURLWithPath: config.macAppPath.isEmpty ? "/Applications/Antigravity.app" : config.macAppPath).appendingPathComponent("Contents/Info.plist")
         if let data = try? Data(contentsOf: plistURL),
            let plist = (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [String: Any],
            let bid = plist["CFBundleIdentifier"] as? String,

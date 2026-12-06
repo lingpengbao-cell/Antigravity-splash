@@ -13,6 +13,11 @@ namespace AntigravitySplashLauncher
     internal sealed class SplashRunResult
     {
         public string ExitReason = "completed";
+        public int WebviewReadyMs = -1;
+        public int FirstFrameMs = -1;
+        public int ClickThroughMs = -1;
+        public string FailedPackageReason = "";
+        public string Mode = "";
         public int AppReadyMs = -1;
         public int DurationMs = 0;
         public double AvgFrameMs = 0;
@@ -43,14 +48,23 @@ namespace AntigravitySplashLauncher
         private readonly System.Windows.Forms.Timer _readinessTimer;
         private readonly System.Windows.Forms.Timer _fadeTimer;
         private readonly System.Windows.Forms.Timer _alignTimer;
-        private readonly System.Windows.Forms.Timer _watchdogGraceTimer;
+        private readonly System.Windows.Forms.Timer _firstFrameTimer;
         private readonly System.Windows.Forms.Timer _simulateReadyTimer;
 
         private readonly Queue<string> _outgoingQueue = new Queue<string>();
 
         private ICoreWebView2Controller _controller;
         private ICoreWebView2 _webview;
-        private EventRegistrationToken _msgToken;
+        private const string UserAssetFilter = "https://user.agsplash.example/*";
+        private EventRegistrationToken _msgToken, _navToken, _failedToken, _keyToken, _resourceToken, _navStartingToken;
+        private bool _resourcesRegistered;
+        private ICoreWebView2Environment _environment;
+        private bool _messagesRegistered, _navigationRegistered, _navigationStartingRegistered, _processRegistered, _keysRegistered;
+        private CallbackHandler _callbacks;
+        private string _entrySource, _installedScript;
+        private string _currentPackageId;
+        private readonly string _selectedPackageId, _fallbackPackageId;
+        private bool _firstFrameSeen, _fallbackRequested, _buttonOnly;
         private EnvHandler _envHandler;
         private ControllerHandler _ctrlHandler;
         private MessageHandler _msgHandler;
@@ -59,7 +73,6 @@ namespace AntigravitySplashLauncher
         private bool _jsReady;
         private bool _clickThroughEnabled;
         private bool _appReadySent;
-        private bool _forceExitSent;
         private bool _fadeStarted;
         private bool _alignInProgress;
         private bool _isMaximized;
@@ -95,8 +108,12 @@ namespace AntigravitySplashLauncher
             bool devMode,
             bool forceInlineFallback,
             int? simulateReadyMs,
-            Stopwatch runClock)
+            Stopwatch runClock,
+            string selectedPackageId,
+            string fallbackPackageId)
         {
+            _selectedPackageId = selectedPackageId;
+            _fallbackPackageId = fallbackPackageId;
             _configJson = configJson;
             _inlineFallbackHtml = inlineFallbackHtml;
             _config = config;
@@ -149,12 +166,9 @@ namespace AntigravitySplashLauncher
             _alignTimer.Interval = 16;
             _alignTimer.Tick += OnAlignTick;
 
-            // Watchdog grace timer (500ms after sending skip before forced native 200ms fade)
-            _watchdogGraceTimer = new System.Windows.Forms.Timer();
-            _watchdogGraceTimer.Interval = 500;
-            _watchdogGraceTimer.Tick += OnWatchdogGraceTick;
+            _firstFrameTimer = new System.Windows.Forms.Timer();
+            _firstFrameTimer.Tick += OnFirstFrameTimeout;
 
-            // Watchdog timer (§4.3: default 15000ms from launcher start)
             double effRate = Math.Max(0.1, _config.Playback.PlaybackRate);
             int watchdogRemaining = Math.Max(2000, (int)(_config.Readiness.WatchdogMs / Math.Min(1.0, effRate)) - (int)_runClock.ElapsedMilliseconds);
             _watchdogTimer = new System.Windows.Forms.Timer();
@@ -216,6 +230,7 @@ namespace AntigravitySplashLauncher
                     NativeMethods.SWP_SHOWWINDOW);
             }
             _watchdogTimer.Start();
+            StartFirstFrameTimer(_config.Readiness.FirstFrameTimeoutMs);
 
             if (_previewMode)
             {
@@ -243,7 +258,7 @@ namespace AntigravitySplashLauncher
                 // waitForApp=false: still poll in background to capture bounds/HWND for focus & caching,
                 // while immediately signaling app-ready to JS
                 _readinessTimer.Start();
-                MarkAppReady(null);
+                SendToJs(new Dictionary<string, object> { { "type", "app-ready" } });
             }
 
             InitializeWebView2();
@@ -251,7 +266,7 @@ namespace AntigravitySplashLauncher
 
         protected override void OnKeyDown(KeyEventArgs e)
         {
-            if (e.KeyCode == Keys.Escape || e.KeyCode == Keys.Space)
+            if (!_devMode && (e.KeyCode == Keys.Escape || (e.KeyCode == Keys.Space && !_buttonOnly)))
             {
                 e.Handled = true;
                 HandleUserSkip();
@@ -263,7 +278,7 @@ namespace AntigravitySplashLauncher
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
-            HandleUserSkip();
+            if (!_buttonOnly) HandleUserSkip();
         }
 
         protected override void OnResize(EventArgs e)
@@ -275,29 +290,70 @@ namespace AntigravitySplashLauncher
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             _closing = true;
-            StopAllTimers();
+            _outgoingQueue.Clear();
+            if (!_devMode) EnableClickThrough();
             RunResult.DurationMs = (int)_runClock.ElapsedMilliseconds;
-            try
+            foreach (var timer in new[] { _watchdogTimer, _maxWaitTimer, _readinessTimer, _fadeTimer,
+                                         _alignTimer, _firstFrameTimer, _simulateReadyTimer })
+                timer.Dispose();
+            if (_webview != null)
             {
-                if (_controller != null)
+                if (_messagesRegistered) TryCleanup(() => _webview.remove_WebMessageReceived(_msgToken));
+                if (_navigationStartingRegistered) TryCleanup(() => _webview.remove_NavigationStarting(_navStartingToken));
+                if (_navigationRegistered) TryCleanup(() => _webview.remove_NavigationCompleted(_navToken));
+                if (_processRegistered) TryCleanup(() => _webview.remove_ProcessFailed(_failedToken));
+                if (_resourcesRegistered)
                 {
-                    _controller.Close();
-                    _controller = null;
+                    TryCleanup(() => _webview.remove_WebResourceRequested(_resourceToken));
+                    TryCleanup(() => _webview.RemoveWebResourceRequestedFilter(UserAssetFilter, 0));
                 }
+                if (_installedScript != null) TryCleanup(() => _webview.RemoveScriptToExecuteOnDocumentCreated(_installedScript));
             }
-            catch { }
+            if (_controller != null)
+            {
+                if (_keysRegistered) TryCleanup(() => _controller.remove_AcceleratorKeyPressed(_keyToken));
+                TryCleanup(() => _controller.Close());
+            }
+            ReleaseCom(_webview);
+            ReleaseCom(_controller);
+            ReleaseCom(_environment);
+            _webview = null;
+            _controller = null;
+            _environment = null;
             base.OnFormClosing(e);
         }
 
-        private void StopAllTimers()
+        private static void TryCleanup(Action action)
         {
-            try { _watchdogTimer.Stop(); } catch { }
-            try { _maxWaitTimer.Stop(); } catch { }
-            try { _readinessTimer.Stop(); } catch { }
-            try { _fadeTimer.Stop(); } catch { }
-            try { _alignTimer.Stop(); } catch { }
-            try { _watchdogGraceTimer.Stop(); } catch { }
-            try { _simulateReadyTimer.Stop(); } catch { }
+            try { action(); }
+            catch (Exception ex) { Log.Warn("WebView cleanup: " + ex.Message); }
+        }
+
+        private static void ReleaseCom(object value)
+        {
+            if (value != null && Marshal.IsComObject(value)) TryCleanup(() => Marshal.ReleaseComObject(value));
+        }
+
+        protected override void WndProc(ref Message message)
+        {
+            const int parentNotify = 0x0210;
+            const int leftButtonDown = 0x0201;
+            const int rightButtonDown = 0x0204;
+            int childEvent = unchecked((int)message.WParam.ToInt64()) & 0xffff;
+            if (message.Msg == parentNotify && !_buttonOnly && !_devMode &&
+                (childEvent == leftButtonDown || childEvent == rightButtonDown)) HandleUserSkip();
+            base.WndProc(ref message);
+            const int displayChange = 0x007e;
+            if (message.Msg == displayChange && !_devMode && !_closing && !_fadeStarted)
+            {
+                var screen = Screen.FromRectangle(Bounds);
+                if (_isFullScreen) Bounds = screen.Bounds;
+                else if (!Array.Exists(Screen.AllScreens, monitor => monitor.WorkingArea.IntersectsWith(Bounds)))
+                {
+                    var area = screen.WorkingArea;
+                    Bounds = new Rectangle(area.Left, area.Top, Math.Min(Width, area.Width), Math.Min(Height, area.Height));
+                }
+            }
         }
 
         // §3.3: Windows 11 rounded corners when cornerRadius == "auto" (or > 0) and not maximized/fullscreen
@@ -315,23 +371,10 @@ namespace AntigravitySplashLauncher
             catch { }
         }
 
-        // W2: Pre-ready click/Esc/Space triggers immediate smooth native fade; post-ready sends JSON skip
         private void HandleUserSkip()
         {
-            if (_closing || _fadeStarted) return;
-            Log.Info("User requested skip (jsReady=" + _jsReady + ")");
-            RunResult.ExitReason = "skipped";
-            RunResult.ShouldIncrementPlayCount = true;
-
-            if (!_jsReady)
-            {
-                EnableClickThrough();
-                if (!_previewMode) FocusDetectedOrSearchedApp();
-                StartNativeFade(_config.RuntimeTimings.SkipFadeMs, "easeOutCubic");
-                return;
-            }
-
-            SendToJs(new Dictionary<string, object> { { "type", "skip" } });
+            if (_devMode || _closing || _fadeStarted) return;
+            EndNative("skipped", _config.RuntimeTimings.SkipFadeMs);
         }
 
         private void OnSimulateReadyTick(object sender, EventArgs e)
@@ -344,7 +387,7 @@ namespace AntigravitySplashLauncher
 
         private void OnReadinessPollTick(object sender, EventArgs e)
         {
-            if (_closing) { _readinessTimer.Stop(); return; }
+            if (_closing || _fadeStarted) { _readinessTimer.Stop(); return; }
 
             var found = AppWindowLocator.FindAntigravityMainWindow(_targetExePath);
             long nowMs = _runClock.ElapsedMilliseconds;
@@ -435,7 +478,7 @@ namespace AntigravitySplashLauncher
 
         private void OnAlignTick(object sender, EventArgs e)
         {
-            if (_closing || !_alignInProgress)
+            if (_closing || _fadeStarted || !_alignInProgress)
             {
                 _alignTimer.Stop();
                 return;
@@ -506,66 +549,62 @@ namespace AntigravitySplashLauncher
         private void OnMaxWaitTick(object sender, EventArgs e)
         {
             _maxWaitTimer.Stop();
-            if (_closing || _appReadySent || _forceExitSent) return;
-            _forceExitSent = true;
-            RunResult.ExitReason = "app-timeout";
-            Log.Warn("App readiness timeout reached (reason=app-timeout at " + _runClock.ElapsedMilliseconds + "ms); sending force-exit.");
-            SendToJs(new Dictionary<string, object>
-            {
-                { "type", "force-exit" },
-                { "reason", "app-timeout" }
-            });
+            if (!_appReadySent) EndNative("app-timeout", 200);
         }
 
-        // §4.3 & W4: Watchdog sends skip first; if no fade within 500ms, native 200ms fade then close
         private void OnWatchdogTick(object sender, EventArgs e)
         {
             _watchdogTimer.Stop();
-            if (_closing || _fadeStarted) return;
-            Log.Warn("Watchdog timeout reached at " + _runClock.ElapsedMilliseconds + "ms; requesting graceful skip.");
-            RunResult.ExitReason = "watchdog";
-
-            if (_jsReady)
-            {
-                SendToJs(new Dictionary<string, object> { { "type", "skip" } });
-                _watchdogGraceTimer.Start();
-            }
-            else
-            {
-                EnableClickThrough();
-                if (!_previewMode) FocusDetectedOrSearchedApp();
-                StartNativeFade(200, "easeOutCubic");
-            }
+            EndNative("watchdog", 200);
         }
 
-        private void OnWatchdogGraceTick(object sender, EventArgs e)
+        private void StartFirstFrameTimer(int interval)
         {
-            _watchdogGraceTimer.Stop();
+            _firstFrameTimer.Stop();
+            _firstFrameTimer.Interval = interval;
+            _firstFrameTimer.Start();
+        }
+
+        private void OnFirstFrameTimeout(object sender, EventArgs e)
+        {
+            _firstFrameTimer.Stop();
+            if (_closing || _fadeStarted || _firstFrameSeen) return;
+            if (_currentPackageId == _selectedPackageId && string.IsNullOrEmpty(RunResult.FailedPackageReason))
+                RunResult.FailedPackageReason = "first-frame-timeout";
+            int remaining = _config.Readiness.WatchdogMs - (int)_runClock.ElapsedMilliseconds;
+            if (_jsReady && _currentPackageId != null && _currentPackageId != _fallbackPackageId &&
+                !_fallbackRequested && remaining >= 700)
+            {
+                _fallbackRequested = true;
+                SendToJs(new Dictionary<string, object> { { "type", "first-frame-fallback" } });
+                StartFirstFrameTimer(Math.Min(_config.Readiness.FirstFrameTimeoutMs, remaining - 200));
+                return;
+            }
+            EndNative(_jsReady ? "first-frame-timeout" : "load-timeout", 200);
+        }
+
+        private void EndNative(string reason, int durationMs)
+        {
             if (_closing || _fadeStarted) return;
-            Log.Warn("Watchdog grace elapsed without JS fade; executing native 200ms fade.");
-            EnableClickThrough();
-            if (!_previewMode) FocusDetectedOrSearchedApp();
-            StartNativeFade(200, "easeOutCubic");
+            RunResult.ExitReason = reason;
+            RunResult.ShouldIncrementPlayCount = reason == "skipped" || reason == "app-timeout";
+            if (_jsReady) SendToJs(new Dictionary<string, object> { { "type", "native-exit" } });
+            StartNativeFade(durationMs, "easeOutCubic");
         }
 
         private void StartNativeFade(int durationMs, string easing)
         {
             if (_closing || _fadeStarted) return;
             _fadeStarted = true;
-            _watchdogGraceTimer.Stop();
-            _fadeDurationMs = Math.Max(0, durationMs);
+            _firstFrameTimer.Stop();
+            EnableClickThrough();
+            _fadeDurationMs = Math.Max(20, Math.Min(1000, durationMs));
             _fadeEasing = string.Equals(easing, "linear", StringComparison.OrdinalIgnoreCase) ? "linear" : "easeOutCubic";
             _fadeStartOpacity = Opacity;
             _fadeStartMs = _runClock.ElapsedMilliseconds;
 
             Log.Info(string.Format("Native fade started: durationMs={0} easing={1}", _fadeDurationMs, _fadeEasing));
 
-            if (_fadeDurationMs <= 0)
-            {
-                try { Opacity = 0.0; } catch { }
-                FinishAndClose();
-                return;
-            }
             _fadeTimer.Start();
         }
 
@@ -589,7 +628,7 @@ namespace AntigravitySplashLauncher
         private void FinishAndClose()
         {
             if (_closing) return;
-            if (!_previewMode) FocusDetectedOrSearchedApp();
+            Hide();
             CloseSafely();
         }
 
@@ -633,80 +672,66 @@ namespace AntigravitySplashLauncher
         {
             try
             {
-                string dllPath = NativeMethods.FindEmbeddedBrowserWebViewDll();
-                Log.Info("WebView2 DLL: " + (dllPath ?? "<null>"));
-                if (string.IsNullOrEmpty(dllPath))
-                {
-                    Log.Error("WebView2 runtime not found; closing splash without blocking Antigravity.");
-                    CloseSafely();
-                    return;
-                }
-
-                IntPtr hMod = NativeMethods.LoadLibraryEx(dllPath, IntPtr.Zero, NativeMethods.LOAD_WITH_ALTERED_SEARCH_PATH);
-                if (hMod == IntPtr.Zero)
-                {
-                    Log.Error("LoadLibraryEx failed: " + Marshal.GetLastWin32Error());
-                    CloseSafely();
-                    return;
-                }
-
-                IntPtr pProc = NativeMethods.GetProcAddress(hMod, "CreateWebViewEnvironmentWithOptionsInternal");
-                if (pProc == IntPtr.Zero)
-                {
-                    Log.Error("GetProcAddress(CreateWebViewEnvironmentWithOptionsInternal) failed.");
-                    CloseSafely();
-                    return;
-                }
-
-                var createEnv = (NativeMethods.CreateWebViewEnvironmentWithOptionsInternalDelegate)
-                    Marshal.GetDelegateForFunctionPointer(
-                        pProc,
-                        typeof(NativeMethods.CreateWebViewEnvironmentWithOptionsInternalDelegate));
+                string dllPath = Path.Combine(Paths.RuntimeDir, "WebView2Loader.dll");
+                IntPtr module = NativeMethods.LoadLibraryEx(dllPath, IntPtr.Zero, NativeMethods.LoadDllSearchFlags);
+                if (module == IntPtr.Zero) throw new IOException("Could not load WebView2Loader.dll: " + Marshal.GetLastWin32Error());
+                IntPtr entry = NativeMethods.GetProcAddress(module, "CreateCoreWebView2EnvironmentWithOptions");
+                if (entry == IntPtr.Zero) throw new IOException("WebView2 loader export is missing.");
+                var createEnv = (NativeMethods.CreateCoreWebView2EnvironmentWithOptions)Marshal.GetDelegateForFunctionPointer(
+                    entry, typeof(NativeMethods.CreateCoreWebView2EnvironmentWithOptions));
 
                 Directory.CreateDirectory(Paths.WebView2DataDir);
 
                 _envHandler = new EnvHandler(this);
-                int hr = createEnv(true, 0, Paths.WebView2DataDir, null, _envHandler);
+                int hr = createEnv(null, Paths.WebView2DataDir, null, _envHandler);
                 Log.Info("CreateWebViewEnvironment hr=0x" + hr.ToString("X8"));
                 if (hr < 0)
                 {
-                    CloseSafely();
+                    EndNative("nav-failed", 200);
                 }
             }
             catch (Exception ex)
             {
                 Log.Error("InitializeWebView2 exception: " + ex.Message);
-                CloseSafely();
+                EndNative("nav-failed", 200);
             }
         }
 
         private void OnEnvironmentCreated(int errorCode, ICoreWebView2Environment env)
         {
             Log.Info("OnEnvironmentCreated hr=0x" + errorCode.ToString("X8"));
-            if (_closing || errorCode < 0 || env == null)
+            if (_closing || _fadeStarted) { ReleaseCom(env); return; }
+            if (errorCode < 0 || env == null)
             {
-                CloseSafely();
+                EndNative("nav-failed", 200);
                 return;
             }
 
             try
             {
+                _environment = env;
                 _ctrlHandler = new ControllerHandler(this);
                 env.CreateCoreWebView2Controller(Handle, _ctrlHandler);
             }
             catch (Exception ex)
             {
                 Log.Error("CreateCoreWebView2Controller exception: " + ex.Message);
-                CloseSafely();
+                EndNative("nav-failed", 200);
             }
         }
 
         private void OnControllerCreated(int errorCode, ICoreWebView2Controller controller)
         {
             Log.Info("OnControllerCreated hr=0x" + errorCode.ToString("X8"));
-            if (_closing || errorCode < 0 || controller == null)
+            if (_closing || _fadeStarted)
             {
-                CloseSafely();
+                if (controller != null) TryCleanup(() => controller.Close());
+                ReleaseCom(controller);
+                return;
+            }
+            if (errorCode < 0 || controller == null)
+            {
+                EndNative("nav-failed", 200);
                 return;
             }
 
@@ -727,12 +752,22 @@ namespace AntigravitySplashLauncher
                 if (_webview == null)
                 {
                     Log.Error("get_CoreWebView2 returned null");
-                    CloseSafely();
+                    EndNative("nav-failed", 200);
                     return;
                 }
 
                 _msgHandler = new MessageHandler(this);
                 _webview.add_WebMessageReceived(_msgHandler, out _msgToken);
+                _messagesRegistered = true;
+                _callbacks = new CallbackHandler(this);
+                _webview.add_NavigationStarting(_callbacks, out _navStartingToken);
+                _navigationStartingRegistered = true;
+                _webview.add_NavigationCompleted(_callbacks, out _navToken);
+                _navigationRegistered = true;
+                _webview.add_ProcessFailed(_callbacks, out _failedToken);
+                _processRegistered = true;
+                controller.add_AcceleratorKeyPressed(_callbacks, out _keyToken);
+                _keysRegistered = true;
 
                 var wv3 = _forceInlineFallback ? null : (_webview as ICoreWebView2_3);
                 if (wv3 != null && Directory.Exists(Paths.AssetsDir))
@@ -742,24 +777,20 @@ namespace AntigravitySplashLauncher
                         "assets.agsplash.example",
                         Paths.AssetsDir,
                         COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND.ALLOW);
-                    wv3.SetVirtualHostNameToFolderMapping(
-                        "user.agsplash.example",
-                        Paths.UserAnimationsDir,
-                        COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND.ALLOW);
+                    _webview.add_WebResourceRequested(_callbacks, out _resourceToken);
+                    _resourcesRegistered = true;
+                    _webview.AddWebResourceRequestedFilter(UserAssetFilter, 0);
 
-                    string injectScript = "window.__AG_SPLASH_CONFIG__ = " + _configJson + ";";
-                    _webview.AddScriptToExecuteOnDocumentCreated(injectScript, IntPtr.Zero);
-
-                    string entryUrl = _devMode
+                    _entrySource = _devMode
                         ? "https://assets.agsplash.example/runtime/dev.html"
                         : "https://assets.agsplash.example/runtime/host.html";
-                    _webview.Navigate(entryUrl);
-                    controller.MoveFocus(0);
-                    Log.Info("loader=virtual-host navigated to " + entryUrl);
+                    string injectScript = "window.__AG_SPLASH_CONFIG__ = " + _configJson + ";";
+                    _webview.AddScriptToExecuteOnDocumentCreated(injectScript, _callbacks);
                 }
                 else
                 {
                     Log.Info("loader=inline-fallback (ICoreWebView2_3 unavailable or forced)");
+                    _entrySource = "about:blank";
                     _webview.NavigateToString(_inlineFallbackHtml ?? "<!doctype html><html><body style='background:#000'></body></html>");
                     controller.MoveFocus(0);
                 }
@@ -767,13 +798,13 @@ namespace AntigravitySplashLauncher
             catch (Exception ex)
             {
                 Log.Error("OnControllerCreated exception: " + ex.Message);
-                CloseSafely();
+                EndNative("nav-failed", 200);
             }
         }
 
         private void OnWebMessageJson(string jsonText)
         {
-            if (_closing || string.IsNullOrWhiteSpace(jsonText)) return;
+            if (_closing || string.IsNullOrWhiteSpace(jsonText) || System.Text.Encoding.UTF8.GetByteCount(jsonText) > 16384) return;
 
             try
             {
@@ -788,7 +819,7 @@ namespace AntigravitySplashLauncher
             }
             catch (Exception ex)
             {
-                Log.Warn("OnWebMessageJson parse error: " + ex.Message + " raw=" + jsonText);
+                Log.Warn("OnWebMessageJson parse error: " + ex.Message);
             }
         }
 
@@ -796,7 +827,8 @@ namespace AntigravitySplashLauncher
         {
             object typeObj;
             if (!msg.TryGetValue("type", out typeObj) || typeObj == null) return;
-            string type = typeObj.ToString();
+            string type = typeObj as string;
+            if (type == null || (_fadeStarted && type != "done")) return;
 
             switch (type)
             {
@@ -804,7 +836,9 @@ namespace AntigravitySplashLauncher
                 {
                     string ver = ReadStr(msg, "version", "");
                     Log.Info("JS ready (version=" + ver + ")");
+                    if (_jsReady) break;
                     _jsReady = true;
+                    RunResult.WebviewReadyMs = (int)_runClock.ElapsedMilliseconds;
                     FlushOutgoingQueue();
                     break;
                 }
@@ -824,7 +858,6 @@ namespace AntigravitySplashLauncher
                 {
                     Log.Info("JS exit-start at " + _runClock.ElapsedMilliseconds + "ms");
                     EnableClickThrough();
-                    if (!_previewMode) FocusDetectedOrSearchedApp();
                     break;
                 }
                 case "fade":
@@ -832,8 +865,47 @@ namespace AntigravitySplashLauncher
                     int durationMs = ReadInt(msg, "durationMs", 280);
                     string easing = ReadStr(msg, "easing", "easeOutCubic");
                     EnableClickThrough();
-                    if (!_previewMode) FocusDetectedOrSearchedApp();
+                    string reason = ReadExitReason(msg);
+                    if (reason == null) break;
+                    RunResult.ExitReason = reason;
+                    RunResult.ShouldIncrementPlayCount = reason == "completed" || reason == "skipped" || reason == "app-timeout";
                     StartNativeFade(durationMs, easing);
+                    break;
+                }
+                case "skip":
+                    HandleUserSkip();
+                    break;
+                case "animation-loading":
+                {
+                    var id = ReadStr(msg, "id", "");
+                    if (id != _selectedPackageId && id != _fallbackPackageId && _entrySource != "about:blank") break;
+                    _currentPackageId = id;
+                    _buttonOnly = false;
+                    _firstFrameSeen = false;
+                    object isFallback;
+                    if (msg.TryGetValue("fallback", out isFallback) && isFallback is bool && (bool)isFallback)
+                    {
+                        if (!_fallbackRequested && !_devMode) StartFirstFrameTimer(_config.Readiness.FirstFrameTimeoutMs);
+                        _fallbackRequested = true;
+                    }
+                    break;
+                }
+                case "first-frame":
+                {
+                    string id = ReadStr(msg, "animationId", "");
+                    string mode = ReadStr(msg, "mode", "");
+                    object rawRender;
+                    double renderMs;
+                    if (_firstFrameSeen || id != _currentPackageId ||
+                        (mode != "full" && mode != "compact" && mode != "minimal") ||
+                        !msg.TryGetValue("renderMs", out rawRender) ||
+                        !SchemaValidator.TryGetNumber(rawRender, out renderMs) || renderMs < 0) break;
+                    _firstFrameSeen = true;
+                    RunResult.Mode = mode;
+                    if (RunResult.FirstFrameMs < 0) RunResult.FirstFrameMs = (int)_runClock.ElapsedMilliseconds;
+                    _firstFrameTimer.Stop();
+                    Log.Info("First frame: " + id + ", mode=" + mode + ", elapsed=" + _runClock.ElapsedMilliseconds + "ms");
+                    _buttonOnly = ReadStr(msg, "skipBehavior", "") == "buttonOnly";
                     break;
                 }
                 case "animation":
@@ -843,9 +915,11 @@ namespace AntigravitySplashLauncher
                     object fbObj;
                     if (msg.TryGetValue("fallback", out fbObj) && fbObj is bool) fb = (bool)fbObj;
                     string fbReason = ReadStr(msg, "fallbackReason", "");
+                    if (animId != _currentPackageId) break;
                     RunResult.AnimationId = animId;
-                    RunResult.Fallback = fb;
-                    RunResult.FallbackReason = fbReason;
+                    if (fb) { RunResult.Fallback = true; RunResult.FallbackReason = fbReason; }
+                    else if (_entrySource == "about:blank" && animId != _selectedPackageId)
+                    { RunResult.Fallback = true; RunResult.FallbackReason = "inline-runtime"; }
                     Log.Info(string.Format("JS animation started: id={0} fallback={1} reason={2}", animId, fb, fbReason));
                     break;
                 }
@@ -854,6 +928,9 @@ namespace AntigravitySplashLauncher
                     string stage = ReadStr(msg, "stage", "");
                     string animId = ReadStr(msg, "animationId", "");
                     string errMsg = ReadStr(msg, "message", "");
+                    if (animId != _currentPackageId || Array.IndexOf(new[] { "load", "preload", "mount", "render", "exit", "first-frame" }, stage) < 0) break;
+                    if (errMsg.Length > 256) errMsg = errMsg.Substring(0, 256);
+                    if (animId == _selectedPackageId) RunResult.FailedPackageReason = stage + ": " + errMsg;
                     Log.Error(string.Format("JS animation error [{0}] ({1}): {2}", stage, animId, errMsg));
                     break;
                 }
@@ -870,6 +947,7 @@ namespace AntigravitySplashLauncher
                 }
                 case "lint-result":
                 {
+                    if (!_devMode) break;
                     string animId = ReadStr(msg, "animationId", "");
                     object resObj;
                     if (!string.IsNullOrEmpty(animId) && msg.TryGetValue("result", out resObj) && resObj is Dictionary<string, object>)
@@ -881,41 +959,104 @@ namespace AntigravitySplashLauncher
                 }
                 case "done":
                 {
-                    string reason = ReadStr(msg, "reason", "completed");
+                    string reason = ReadExitReason(msg);
+                    if (reason == null) break;
                     string avgFrame = ReadStr(msg, "avgFrameMs", "");
                     string maxFrame = ReadStr(msg, "maxFrameMs", "");
                     string fps = ReadStr(msg, "fps", "");
                     double avgVal, maxVal;
-                    if (double.TryParse(avgFrame, NumberStyles.Float, CultureInfo.InvariantCulture, out avgVal)) RunResult.AvgFrameMs = avgVal;
-                    if (double.TryParse(maxFrame, NumberStyles.Float, CultureInfo.InvariantCulture, out maxVal)) RunResult.MaxFrameMs = maxVal;
+                    if (double.TryParse(avgFrame, NumberStyles.Float, CultureInfo.InvariantCulture, out avgVal) &&
+                        avgVal >= 0 && !double.IsInfinity(avgVal)) RunResult.AvgFrameMs = avgVal;
+                    if (double.TryParse(maxFrame, NumberStyles.Float, CultureInfo.InvariantCulture, out maxVal) &&
+                        maxVal >= 0 && !double.IsInfinity(maxVal)) RunResult.MaxFrameMs = maxVal;
                     Log.Info(string.Format("JS done (reason={0}, fps={1}, avgFrameMs={2}, maxFrameMs={3})", reason, fps, avgFrame, maxFrame));
-                    if (RunResult.ExitReason == "completed" || string.IsNullOrEmpty(RunResult.ExitReason))
-                    {
-                        RunResult.ExitReason = reason;
-                    }
-                    if (reason == "completed" || reason == "skipped" || reason == "app-timeout")
-                    {
-                        RunResult.ShouldIncrementPlayCount = true;
-                    }
                     if (!_fadeStarted)
                     {
-                        FinishAndClose();
+                        RunResult.ExitReason = reason;
+                        RunResult.ShouldIncrementPlayCount = reason == "completed" || reason == "skipped" || reason == "app-timeout";
+                        StartNativeFade(200, "easeOutCubic");
                     }
                     break;
                 }
             }
         }
 
+        private static byte[] ReadUserAsset(string url, string method, out int status, out string mime)
+        {
+            const int byteLimit = 10 * 1024 * 1024;
+            status = 403;
+            mime = "application/octet-stream";
+            Uri uri;
+            if (method != "GET" || !Uri.TryCreate(url, UriKind.Absolute, out uri) ||
+                uri.Scheme != "https" || uri.Host != "user.agsplash.example" || !uri.IsDefaultPort) return null;
+            try
+            {
+                string relative = Uri.UnescapeDataString(uri.AbsolutePath).TrimStart('/');
+                int slash = relative.IndexOf('/');
+                if (slash < 1 || relative.Contains("\\") || relative.Contains(":") ||
+                    Array.IndexOf(relative.Split('/'), "..") >= 0) return null;
+                string root = Path.GetFullPath(Paths.UserAnimationsDir);
+                if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0) return null;
+                string package = Path.Combine(root, relative.Substring(0, slash));
+                string target;
+                if (!AnimationCatalog.TryResolveSafeRelative(package, relative.Substring(slash + 1), out target)) return null;
+                using (var file = new FileStream(target, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+                {
+                    var actual = new System.Text.StringBuilder(1024);
+                    uint written = NativeMethods.GetFinalPathNameByHandle(file.SafeFileHandle, actual, (uint)actual.Capacity, 0);
+                    string expected = @"\\?\" + package.TrimEnd('\\') + "\\";
+                    if (written == 0 || written >= actual.Capacity ||
+                        !actual.ToString().StartsWith(expected, StringComparison.OrdinalIgnoreCase)) return null;
+                    if (file.Length > byteLimit) { status = 413; return null; }
+                    var data = new byte[(int)file.Length];
+                    int offset = 0;
+                    while (offset < data.Length)
+                    {
+                        int read = file.Read(data, offset, data.Length - offset);
+                        if (read == 0) { status = 404; return null; }
+                        offset += read;
+                    }
+                    status = 200;
+                    switch (Path.GetExtension(target).ToLowerInvariant())
+                    {
+                        case ".js": case ".mjs": mime = "application/javascript; charset=utf-8"; break;
+                        case ".json": mime = "application/json; charset=utf-8"; break;
+                        case ".css": mime = "text/css; charset=utf-8"; break;
+                        case ".svg": mime = "image/svg+xml"; break;
+                        case ".png": mime = "image/png"; break;
+                        case ".gif": mime = "image/gif"; break;
+                        case ".webp": mime = "image/webp"; break;
+                        case ".jpg": case ".jpeg": mime = "image/jpeg"; break;
+                        case ".woff": mime = "font/woff"; break;
+                        case ".woff2": mime = "font/woff2"; break;
+                    }
+                    return data;
+                }
+            }
+            catch (IOException) { status = 404; return null; }
+            catch (UnauthorizedAccessException) { return null; }
+            catch (ArgumentException) { return null; }
+        }
+
+        private static string ReadExitReason(Dictionary<string, object> msg)
+        {
+            string reason = ReadStr(msg, "reason", "completed");
+            return Array.IndexOf(new[] { "completed", "skipped", "app-timeout", "load-timeout", "first-frame-timeout", "render-crash" }, reason) >= 0
+                ? reason : null;
+        }
+
         private void EnableClickThrough()
         {
             if (_clickThroughEnabled || !IsHandleCreated) return;
             _clickThroughEnabled = true;
+            RunResult.ClickThroughMs = (int)_runClock.ElapsedMilliseconds;
             try
             {
                 int ex = NativeMethods.GetWindowLong(Handle, NativeMethods.GWL_EXSTYLE);
                 NativeMethods.SetWindowLong(Handle, NativeMethods.GWL_EXSTYLE, ex | NativeMethods.WS_EX_TRANSPARENT);
             }
             catch { }
+            if (!_previewMode && !_devMode) FocusDetectedOrSearchedApp();
         }
 
         private void UpdateWebViewBounds()
@@ -982,6 +1123,99 @@ namespace AntigravitySplashLauncher
             }
         }
 
+        private sealed class CallbackHandler : ICoreWebView2NavigationCompletedEventHandler, ICoreWebView2NavigationStartingEventHandler,
+            ICoreWebView2ProcessFailedEventHandler, ICoreWebView2ScriptInstalledHandler,
+            ICoreWebView2AcceleratorKeyPressedEventHandler, ICoreWebView2WebResourceRequestedEventHandler
+        {
+            private readonly SplashForm _owner;
+            public CallbackHandler(SplashForm owner) { _owner = owner; }
+
+            public void Invoke(ICoreWebView2 sender, ICoreWebView2NavigationStartingEventArgs args)
+            {
+                string uri;
+                args.get_Uri(out uri);
+                bool inline = _owner._entrySource == "about:blank" &&
+                    (uri == "about:blank" || (uri != null && uri.StartsWith("data:text/html", StringComparison.Ordinal)));
+                if (!inline && !string.Equals(uri, _owner._entrySource, StringComparison.Ordinal)) args.put_Cancel(true);
+            }
+
+            public void Invoke(ICoreWebView2 sender, ICoreWebView2NavigationCompletedEventArgs args)
+            {
+                bool success;
+                args.get_IsSuccess(out success);
+                if (!success)
+                {
+                    int status;
+                    args.get_WebErrorStatus(out status);
+                    if (status != 14) _owner.EndNative("nav-failed", 200); // OPERATION_CANCELED
+                }
+            }
+
+            public void Invoke(ICoreWebView2 sender, ICoreWebView2ProcessFailedEventArgs args)
+            {
+                int kind;
+                args.get_ProcessFailedKind(out kind);
+                // Browser, main renderer, or unresponsive renderer.
+                if (kind <= 2) _owner.EndNative("render-crash", 200);
+            }
+
+            public void Invoke(int errorCode, string scriptId)
+            {
+                if (_owner._closing || _owner._fadeStarted) return;
+                if (errorCode < 0) { _owner.EndNative("nav-failed", 200); return; }
+                _owner._installedScript = scriptId;
+                _owner._webview.Navigate(_owner._entrySource);
+                _owner._controller.MoveFocus(0);
+            }
+
+            public void Invoke(ICoreWebView2 sender, ICoreWebView2WebResourceRequestedEventArgs args)
+            {
+                if (_owner._closing || _owner._fadeStarted) return;
+                ICoreWebView2WebResourceRequest request = null;
+                ICoreWebView2WebResourceResponse response = null;
+                IntPtr stream = IntPtr.Zero;
+                try
+                {
+                    args.get_Request(out request);
+                    string url, method, mime;
+                    request.get_Uri(out url);
+                    request.get_Method(out method);
+                    int status;
+                    byte[] data = ReadUserAsset(url, method, out status, out mime);
+                    if (data != null && data.Length > 0)
+                    {
+                        stream = NativeMethods.SHCreateMemStream(data, (uint)data.Length);
+                        if (stream == IntPtr.Zero) status = 500;
+                    }
+                    string reason = status == 200 ? "OK" : status == 403 ? "Forbidden" :
+                        status == 404 ? "Not Found" : status == 413 ? "Content Too Large" : "Internal Server Error";
+                    string headers = "Content-Type: " + mime +
+                        "\r\nAccess-Control-Allow-Origin: https://assets.agsplash.example\r\nCache-Control: no-store";
+                    _owner._environment.CreateWebResourceResponse(stream, status, reason, headers, out response);
+                    args.put_Response(response);
+                }
+                catch (Exception ex) { Log.Warn("Unable to serve animation resource: " + ex.Message); }
+                finally
+                {
+                    if (stream != IntPtr.Zero) Marshal.Release(stream);
+                    ReleaseCom(response);
+                    ReleaseCom(request);
+                }
+            }
+
+            public void Invoke(ICoreWebView2Controller sender, ICoreWebView2AcceleratorKeyPressedEventArgs args)
+            {
+                if (_owner._devMode || _owner._closing || _owner._fadeStarted) return;
+                uint key;
+                int kind;
+                args.get_VirtualKey(out key);
+                args.get_KeyEventKind(out kind);
+                if (kind != 0 || (key != 27 && (key != 32 || _owner._buttonOnly))) return;
+                args.put_Handled(true);
+                _owner.BeginInvoke(new Action(_owner.HandleUserSkip));
+            }
+        }
+
         private sealed class MessageHandler : ICoreWebView2WebMessageReceivedEventHandler
         {
             private readonly SplashForm _owner;
@@ -990,6 +1224,9 @@ namespace AntigravitySplashLauncher
             {
                 try
                 {
+                    string source;
+                    args.get_Source(out source);
+                    if (!string.Equals(source, _owner._entrySource, StringComparison.Ordinal)) return;
                     string json;
                     args.get_WebMessageAsJson(out json);
                     if (!string.IsNullOrEmpty(json))

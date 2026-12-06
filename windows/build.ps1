@@ -2,7 +2,7 @@
 <#
 .SYNOPSIS
   使用 Windows 自带 .NET Framework 64 位 csc.exe 编译 AntigravitySplash.exe（winexe）
-  和 AntigravitySplashMcp.exe（exe），零外部依赖。
+  和 AntigravitySplashMcp.exe（exe），同时暂存微软官方 x64 WebView2Loader.dll。
 #>
 [CmdletBinding()]
 param(
@@ -17,7 +17,7 @@ $ErrorActionPreference = 'Stop'
 
 $rootDir = Split-Path -Parent $PSScriptRoot
 $versionFile = Join-Path $rootDir 'VERSION'
-$version = if (Test-Path $versionFile) { (Get-Content -Raw -Encoding UTF8 $versionFile).Trim() } else { '3.0.4' }
+$version = if (Test-Path $versionFile) { (Get-Content -Raw -Encoding UTF8 $versionFile).Trim() } else { '3.1.0' }
 if ($version -notmatch '^\d+\.\d+\.\d+') {
   throw "无效的 VERSION 文件内容：$version"
 }
@@ -86,6 +86,42 @@ using System.Reflection;
 
 if (-not $McpOnly) {
   if ($launcherFiles.Count -eq 0) { throw "未在 $srcDir\Launcher 中找到任何 .cs 文件" }
+
+  # Extract only the x64 loader from the pinned Microsoft NuGet distribution.
+  $loaderName = 'WebView2Loader.dll'
+  $loaderDestination = Join-Path (Split-Path -Parent $OutExe) $loaderName
+  $loaderSha = '462b36fd1be6ca9f7563466a89e57c41ef4a4def3e0a84fa885d203aea4a3aaf'
+  if (-not (Test-Path $loaderDestination) -or (Get-FileHash -Algorithm SHA256 $loaderDestination).Hash -ne $loaderSha) {
+    $sdkVersion = '1.0.2903.40'
+    $sdkStage = Join-Path $env:TEMP ('agsplash-webview2-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $sdkStage | Out-Null
+    try {
+      [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+      $sdkArchive = Join-Path $sdkStage 'webview2.zip'
+      $sdkUrl = "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$sdkVersion/microsoft.web.webview2.$sdkVersion.nupkg"
+      Invoke-WebRequest -UseBasicParsing -Uri $sdkUrl -OutFile $sdkArchive
+      if ((Get-FileHash -Algorithm SHA256 $sdkArchive).Hash -ne 'ef128016dd1e51c59178c827ed5b8aa3322c57afa8675d930f8109505542ad74') {
+        throw 'WebView2 SDK SHA-256 mismatch.'
+      }
+      Add-Type -AssemblyName System.IO.Compression.FileSystem
+      $archive = [System.IO.Compression.ZipFile]::OpenRead($sdkArchive)
+      try {
+        $entry = $archive.GetEntry('runtimes/win-x64/native/WebView2Loader.dll')
+        if (-not $entry) { throw 'The SDK is missing the x64 WebView2 loader.' }
+        $stagedLoader = Join-Path $sdkStage $loaderName
+        [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $stagedLoader)
+        if ((Get-FileHash -Algorithm SHA256 $stagedLoader).Hash -ne $loaderSha) {
+          throw 'WebView2Loader.dll SHA-256 mismatch.'
+        }
+        New-Item -ItemType Directory -Path (Split-Path -Parent $OutExe) -Force | Out-Null
+        Copy-Item -LiteralPath $stagedLoader -Destination $loaderDestination -Force
+      } finally {
+        $archive.Dispose()
+      }
+    } finally {
+      Remove-Item -LiteralPath $sdkStage -Recurse -Force
+    }
+  }
 
   # 尝试从本机 Antigravity.exe 提取图标嵌入到启动器 .exe 中
   $iconArg = @()

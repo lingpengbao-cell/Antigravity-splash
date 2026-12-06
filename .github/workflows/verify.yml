@@ -1,0 +1,68 @@
+name: Verify PR contracts
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate bundled assets and manifest fixtures
+        run: |
+          python3 tools/test-contracts.py
+          node --check assets/runtime/runtime.js
+          node --check ui/manager/app.js
+
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build Universal launcher, agent and MCP
+        run: bash macos/build-macos.sh --universal "$RUNNER_TEMP/AntigravitySplash.app"
+      - name: Check native contract
+        run: |
+          swiftc -O macos/src/Shared/*.swift tools/test-support/state-worker.swift -o "$RUNNER_TEMP/state-worker"
+          python3 tools/test-contracts.py --mcp "$RUNNER_TEMP/AntigravitySplash.app/Contents/MacOS/AntigravitySplashMcp" --state-worker "$RUNNER_TEMP/state-worker"
+
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build launcher, MCP and management panel
+        shell: powershell
+        run: |
+          .\windows\build.ps1
+          .\tools\build-ui.ps1
+      - name: Check native contract
+        shell: powershell
+        run: |
+          $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $sources = @(Get-ChildItem windows\src\Shared\*.cs | ForEach-Object FullName)
+          $worker = Join-Path $env:RUNNER_TEMP 'StateWorker.exe'
+          & $compiler /nologo /platform:x64 /r:System.Web.Extensions.dll "/out:$worker" @sources tools\test-support\StateWorker.cs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/test-contracts.py --mcp "$PWD\AntigravitySplashMcp.exe" --state-worker $worker
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Check hung PowerShell repair process
+        shell: powershell
+        run: |
+          Set-Content -Path tools\install.ps1 -Value 'Start-Sleep -Seconds 60' -Encoding UTF8
+          python tools/test-contracts.py --mcp "$PWD\AntigravitySplashMcp.exe" --check-repair-timeout
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

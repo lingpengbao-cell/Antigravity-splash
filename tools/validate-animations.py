@@ -22,22 +22,20 @@ ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,40}$")
 IGNORED_TOP_DIRS = {".git", ".github", "docs", "scripts", "tools", "node_modules", "__pycache__"}
 
 
-def parse_semver(raw: str) -> Tuple[int, int, int]:
-    core = raw.strip().lstrip("v").split("-", 1)[0]
-    parts = core.split(".")
-    nums = [0, 0, 0]
-    for i in range(min(3, len(parts))):
-        try:
-            nums[i] = int(parts[i])
-        except ValueError:
-            nums[i] = 0
-    return (nums[0], nums[1], nums[2])
+SEMVER_RE = re.compile(r"^v?(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$")
+RESOURCE_LIMIT = 10 * 1024 * 1024
+THUMB_LIMIT = 256 * 1024
+
+
+def parse_semver(raw: str) -> Optional[Tuple[int, int, int]]:
+    match = SEMVER_RE.fullmatch(raw.strip())
+    return tuple(map(int, match.groups())) if match else None
 
 
 def safe_resolve_child(base_dir: Path, rel_path: str) -> Optional[Path]:
     if not isinstance(rel_path, str) or not rel_path.strip():
         return None
-    if rel_path.startswith("/") or rel_path.startswith("\\") or ".." in Path(rel_path).parts:
+    if rel_path.startswith("/") or "\\" in rel_path or ":" in rel_path or ".." in rel_path.split("/"):
         return None
     base_resolved = base_dir.resolve()
     candidate = (base_dir / rel_path).resolve()
@@ -45,7 +43,72 @@ def safe_resolve_child(base_dir: Path, rel_path: str) -> Optional[Path]:
         candidate.relative_to(base_resolved)
     except ValueError:
         return None
-    return candidate
+    return candidate if candidate != base_resolved else None
+
+
+def schema_number(value: Any) -> bool:
+    return type(value) in (int, float) and float("-inf") < value < float("inf")
+
+
+def valid_schema_value(schema: Dict[str, Any], value: Any) -> bool:
+    kind = schema["type"]
+    if kind in ("integer", "number"):
+        if not schema_number(value) or (kind == "integer" and int(value) != value):
+            return False
+        minimum, maximum = schema.get("minimum"), schema.get("maximum")
+        if schema_number(minimum) and value < minimum or schema_number(maximum) and value > maximum:
+            return False
+    elif kind == "string":
+        if not isinstance(value, str):
+            return False
+        pattern = schema.get("pattern")
+        if pattern and not re.search(pattern, value):
+            return False
+        if schema_number(schema.get("maxLength")) and len(value) > schema["maxLength"]:
+            return False
+    elif kind == "boolean" and not isinstance(value, bool):
+        return False
+    elif kind == "array":
+        if not isinstance(value, list):
+            return False
+        if schema_number(schema.get("maxItems")) and len(value) > schema["maxItems"]:
+            return False
+        items = schema.get("items")
+        if isinstance(items, dict) and not all(valid_schema_value(items, item) for item in value):
+            return False
+    elif kind == "object":
+        if not isinstance(value, dict):
+            return False
+        children = schema.get("properties", {})
+        for key, item in value.items():
+            if key in children:
+                if not valid_schema_value(children[key], item):
+                    return False
+            elif schema.get("additionalProperties") is False:
+                return False
+    return "enum" not in schema or value in schema["enum"]
+
+
+def valid_settings_schema(schema: Any) -> bool:
+    if not isinstance(schema, dict) or schema.get("type") != "object":
+        return False
+    properties = schema.get("properties", {})
+    if not isinstance(properties, dict):
+        return True
+    try:
+        for prop in properties.values():
+            if not isinstance(prop, dict) or "default" not in prop:
+                return False
+            if prop.get("type") not in {"object", "array", "string", "integer", "number", "boolean"}:
+                return False
+            items = prop.get("items")
+            if prop["type"] == "array" and isinstance(items, dict) and items.get("type") != "string":
+                return False
+            if not valid_schema_value(prop, prop["default"]):
+                return False
+    except (KeyError, TypeError, ValueError, re.error):
+        return False
+    return True
 
 
 def dir_size_bytes(directory: Path) -> int:
@@ -86,7 +149,9 @@ def validate_pack(
     dir_name = pack_dir.name
     manifest_path = pack_dir / "manifest.json"
 
-    if not manifest_path.is_file():
+    if pack_dir.is_symlink() or any(path.is_symlink() for path in pack_dir.rglob("*")):
+        return None, [f"[{dir_name}] 动画包含符号链接"], warnings
+    if not manifest_path.is_file() or manifest_path.stat().st_size > RESOURCE_LIMIT:
         errors.append(f"[{dir_name}] 缺少 manifest.json")
         return None, errors, warnings
 
@@ -133,48 +198,54 @@ def validate_pack(
     schema_ver = manifest.get("schemaVersion")
     api_ver = manifest.get("apiVersion")
 
-    if not isinstance(schema_ver, int) or schema_ver not in supported_schema:
+    if type(schema_ver) not in (int, float) or schema_ver not in supported_schema:
         errors.append(
             f"[{dir_name}] schemaVersion={schema_ver!r} 不兼容（插件支持: {supported_schema}）"
         )
-    if not isinstance(api_ver, int) or api_ver not in supported_api:
+    if type(api_ver) not in (int, float) or api_ver not in supported_api:
         errors.append(
             f"[{dir_name}] apiVersion={api_ver!r} 不兼容（插件支持: {supported_api}）"
         )
 
     min_runtime = manifest.get("minRuntime")
-    if isinstance(min_runtime, str) and min_runtime.strip():
-        if parse_semver(min_runtime) > parse_semver(plugin_version):
-            errors.append(
-                f"[{dir_name}] minRuntime ({min_runtime}) 高于当前插件版本 ({plugin_version})"
-            )
+    if min_runtime is not None and min_runtime != "":
+        required = parse_semver(min_runtime) if isinstance(min_runtime, str) else None
+        runtime = parse_semver(plugin_version)
+        if required is None or runtime is None or required > runtime:
+            errors.append(f"[{dir_name}] minRuntime ({min_runtime}) 与当前插件版本 ({plugin_version}) 不兼容")
 
     modes = manifest.get("modes")
-    if not isinstance(modes, list) or "full" not in modes:
-        errors.append(f"[{dir_name}] 字段 'modes' 必须为数组且包含 'full'")
+    if not isinstance(modes, list) or "full" not in modes or not all(isinstance(mode, str) for mode in modes):
+        errors.append(f"[{dir_name}] 字段 'modes' 必须为字符串数组且包含 'full'")
 
-    timings = manifest.get("timings")
-    if not isinstance(timings, dict) or timings.get("type") != "object":
-        errors.append(f"[{dir_name}] 字段 'timings' 必须为合法的 JSON Schema object")
+    for field in ("timings", "params"):
+        schema = manifest.get(field)
+        if (schema is not None or field == "timings") and not valid_settings_schema(schema):
+            errors.append(f"[{dir_name}] 字段 {field!r} 必须为合法的 JSON Schema object")
 
-    # 3. Entry & thumbnail file existence and non-empty check
-    entry = manifest.get("entry") or "animation.js"
-    entry_path = safe_resolve_child(pack_dir, entry)
-    if entry_path is None or not entry_path.is_file():
-        errors.append(f"[{dir_name}] entry 文件不存在或路径不安全: {entry!r}")
-    elif entry_path.stat().st_size == 0:
-        errors.append(f"[{dir_name}] entry 文件为空: {entry!r}")
+    def check_resource(path: Any, label: str, limit: int = RESOURCE_LIMIT) -> None:
+        resource = safe_resolve_child(pack_dir, path)
+        if resource is None or not resource.is_file() or not 0 < resource.stat().st_size <= limit:
+            errors.append(f"[{dir_name}] {label} 文件为空、超限或路径不安全: {path!r}")
 
-    thumbnail = manifest.get("thumbnail")
-    if thumbnail is not None:
-        if not isinstance(thumbnail, str) or not thumbnail.strip():
-            errors.append(f"[{dir_name}] 字段 'thumbnail' 必须为非空路径字符串")
+    entry = manifest.get("entry")
+    check_resource("animation.js" if entry is None or isinstance(entry, str) and not entry.strip() else entry, "entry")
+    if manifest.get("thumbnail") is not None:
+        check_resource(manifest["thumbnail"], "thumbnail", THUMB_LIMIT)
+    styles = manifest.get("styles")
+    if styles is not None:
+        if not isinstance(styles, list):
+            errors.append(f"[{dir_name}] styles 必须为路径数组")
         else:
-            thumb_path = safe_resolve_child(pack_dir, thumbnail)
-            if thumb_path is None or not thumb_path.is_file():
-                errors.append(f"[{dir_name}] thumbnail 文件不存在或路径不安全: {thumbnail!r}")
-            elif thumb_path.stat().st_size == 0:
-                errors.append(f"[{dir_name}] thumbnail 文件为空: {thumbnail!r}")
+            for style in styles:
+                check_resource(style, "style")
+    ui = manifest.get("ui")
+    if isinstance(ui, dict) and "skipBehavior" in ui and ui["skipBehavior"] not in ("anywhere", "buttonOnly"):
+        errors.append(f"[{dir_name}] ui.skipBehavior 无效")
+    for section, key, lo, hi in (("preload", "timeoutMs", 100, 2000), ("exit", "fadeStartAt", 0, 0.95)):
+        group = manifest.get(section)
+        if isinstance(group, dict) and key in group and (not schema_number(group[key]) or not lo <= group[key] <= hi):
+            errors.append(f"[{dir_name}] {section}.{key} 超出有效范围")
 
     # 4. Pack size check
     total_bytes = dir_size_bytes(pack_dir)
@@ -292,7 +363,7 @@ def main() -> int:
     config = json.loads(config_path.read_text(encoding="utf-8"))
 
     version_path = plugin_root / "VERSION"
-    plugin_version = version_path.read_text(encoding="utf-8").strip() if version_path.is_file() else "3.0.4"
+    plugin_version = version_path.read_text(encoding="utf-8").strip() if version_path.is_file() else "3.1.0"
 
     all_errors: List[str] = []
     all_warnings: List[str] = []

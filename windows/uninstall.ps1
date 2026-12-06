@@ -22,6 +22,13 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+$configMutex = [System.Threading.Mutex]::new($false, 'Local\AntigravitySplashConfigWrite')
+$locked = $false
+try {
+  try { $locked = $configMutex.WaitOne(3000) }
+  catch [System.Threading.AbandonedMutexException] { $locked = $true }
+  if (-not $locked) { throw '正在写入开机动画配置，无法开始卸载。' }
+
 if ($RemoveAll) {
   $RemoveAppData = $true
   $RemovePlugin = $true
@@ -169,3 +176,8 @@ if ($RemovePlugin) {
 }
 
 Write-Host "卸载与还原完成。桌面、开始菜单与任务栏快捷方式均已指向原版 Antigravity。" -ForegroundColor Cyan
+
+} finally {
+  if ($locked) { $configMutex.ReleaseMutex() }
+  $configMutex.Dispose()
+}

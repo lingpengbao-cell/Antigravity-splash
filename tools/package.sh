@@ -23,7 +23,7 @@ for f in VERSION CHANGELOG.md README.md splash-config.default.json config.schema
   [ -f "${ROOT_DIR}/${f}" ] && cp "${ROOT_DIR}/${f}" "${STAGE_DIR}/${f}"
 done
 if [ "${MACOS_RELEASE}" = false ]; then
-  for f in "一键安装.bat" "一键卸载.bat" AntigravitySplash.exe AntigravitySplashMcp.exe; do
+  for f in "一键安装.bat" "一键卸载.bat" AntigravitySplash.exe AntigravitySplashMcp.exe WebView2Loader.dll; do
     [ -f "${ROOT_DIR}/${f}" ] && cp "${ROOT_DIR}/${f}" "${STAGE_DIR}/${f}"
   done
   for d in assets ui docs windows macos plugin tools; do

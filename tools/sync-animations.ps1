@@ -136,7 +136,7 @@ try {
   } else {
     # Pure PowerShell fallback validator when Python is not installed on Windows
     $versionFile = Join-Path $rootDir 'VERSION'
-    $pluginVersion = if (Test-Path $versionFile) { (Get-Content -Raw -Encoding UTF8 $versionFile).Trim() } else { '3.0.4' }
+    $pluginVersion = if (Test-Path $versionFile) { (Get-Content -Raw -Encoding UTF8 $versionFile).Trim() } else { '3.1.0' }
     $ignored = @('.git', '.github', 'docs', 'scripts', 'tools', 'node_modules')
     $errors = New-Object System.Collections.Generic.List[string]
     $seen = New-Object 'System.Collections.Generic.HashSet[string]'

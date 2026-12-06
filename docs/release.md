@@ -66,11 +66,11 @@ ANIMATIONS_REPO_TOKEN=github_pat_xxx ./tools/sync-animations.sh --remote --ref m
 ### 方式 A：推送正式版本 Tag（主流程）
 更新 `VERSION`、`plugin/plugin.json`、`CHANGELOG.md` 等并合并至 `main` 后：
 ```bash
-git tag v3.0.4
-git push origin v3.0.4
+git tag v3.1.0
+git push origin v3.1.0
 ```
 GitHub Actions 会自动：
-1. 拉取动画仓库 `main` 最新代码并运行 `tools/validate-animations.py` 校验门禁；
+1. 拉取 `tools/animations-source.json` 锁定的 40 位动画 Commit SHA并运行 `tools/validate-animations.py` 校验门禁；
 2. 生成 `bundle-manifest.json` 与内置动画清单表格；
 3. 并行构建 macOS Universal 与 Windows 发行包；
 4. 生成 `SHA256SUMS.txt` 并发布正式 GitHub Release（Release Notes 自动附带内置动画清单与动画仓库 Commit 链接）。
@@ -78,8 +78,8 @@ GitHub Actions 会自动：
 ### 方式 B：手动触发补发 / 仅动画更新发版（`workflow_dispatch`）
 1. 打开插件主仓库 **Actions → Build & Release → Run workflow**。
 2. 可选填写：
-   - `animations_ref`：拉取动画仓库的分支、Tag 或 Commit SHA（默认 `main`）。
-   - `release_tag`：填写版本号（如 `v3.0.5`）即发布 Release；留空则仅构建并上传测试 Artifact。
+   - `animations_ref`：指定 40 位动画 Commit SHA，留空使用仓库锁定值。
+   - `release_tag`：填写版本号（如 `v3.1.0`）即发布 Release；留空则仅构建并上传测试 Artifact。
    - `prerelease`：勾选则标记为 Pre-release。
 
 ### 方式 C：动画仓库推送 `anim-v*` 标签联动生成 Draft Release

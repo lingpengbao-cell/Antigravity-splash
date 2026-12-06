@@ -28,7 +28,7 @@ $ErrorActionPreference = 'Stop'
 
 $rootDir = Split-Path -Parent $PSScriptRoot
 $versionFile = Join-Path $rootDir 'VERSION'
-$sourceVersion = if (Test-Path $versionFile) { (Get-Content -Raw -Encoding UTF8 $versionFile).Trim() } else { '3.0.4' }
+$sourceVersion = if (Test-Path $versionFile) { (Get-Content -Raw -Encoding UTF8 $versionFile).Trim() } else { '3.1.0' }
 
 $dataDir = Join-Path $env:LOCALAPPDATA 'AntigravitySplash'
 $runtimeDir = Join-Path $dataDir 'app'
@@ -512,35 +512,11 @@ if ($IncludeMachine -and $machineLnks.Count -gt 0 -and -not (Test-IsAdmin)) {
 # ==================== 部署运行时到 %LOCALAPPDATA%\AntigravitySplash\app\ ====================
 $script:ReplacedRunningMcp = $false
 
-function Copy-ExeSafe([string]$src, [string]$dst) {
-  $oldPath = "$dst.old"
-  if (Test-Path $oldPath) {
-    Remove-Item -Path $oldPath -Force -ErrorAction SilentlyContinue
-  }
-  if (Test-Path $dst) {
-    try {
-      Copy-Item -Path $src -Destination $dst -Force -ErrorAction Stop
-      return $false
-    } catch {
-      # 正在运行中的 exe 在 Windows 上可改名后覆盖（SPEC §6.6）
-      $renamed = "$dst.old"
-      if (Test-Path $renamed) {
-        $renamed = "$dst.old.$(Get-Date -Format 'HHmmss')"
-      }
-      Move-Item -Path $dst -Destination $renamed -Force
-      Copy-Item -Path $src -Destination $dst -Force
-      return $true
-    }
-  } else {
-    Copy-Item -Path $src -Destination $dst -Force
-    return $false
-  }
-}
-
 function Deploy-Runtime {
   $srcExe = Join-Path $rootDir 'AntigravitySplash.exe'
   $srcMcpExe = Join-Path $rootDir 'AntigravitySplashMcp.exe'
-  $needBuild = (-not (Test-Path $srcExe)) -or (-not (Test-Path $srcMcpExe))
+  $srcLoader = Join-Path $rootDir 'WebView2Loader.dll'
+  $needBuild = (-not (Test-Path $srcExe)) -or (-not (Test-Path $srcMcpExe)) -or (-not (Test-Path $srcLoader))
   if (-not $needBuild) {
     $exeVer = (Get-Item $srcExe).VersionInfo.ProductVersion
     $mcpVer = (Get-Item $srcMcpExe).VersionInfo.ProductVersion
@@ -581,47 +557,65 @@ function Deploy-Runtime {
     }
   }
 
-  New-Item -ItemType Directory -Path $runtimeDir -Force | Out-Null
-  New-Item -ItemType Directory -Path (Join-Path $runtimeDir 'assets') -Force | Out-Null
-  New-Item -ItemType Directory -Path (Join-Path $runtimeDir 'ui') -Force | Out-Null
-  New-Item -ItemType Directory -Path (Join-Path $runtimeDir 'tools') -Force | Out-Null
-  New-Item -ItemType Directory -Path (Join-Path $runtimeDir 'docs') -Force | Out-Null
-
-  Copy-ExeSafe $srcExe $deployedExe | Out-Null
-  $script:ReplacedRunningMcp = Copy-ExeSafe $srcMcpExe $deployedMcpExe
-
-  # 部署 assets/runtime 与 assets/animations
-  foreach ($sub in @('runtime', 'animations')) {
-    $srcSub = Join-Path $rootDir "assets\$sub"
-    $dstSub = Join-Path $runtimeDir "assets\$sub"
-    if (Test-Path $srcSub) {
-      if (Test-Path $dstSub) { Remove-Item -Path $dstSub -Recurse -Force }
-      Copy-Item -Path $srcSub -Destination $dstSub -Recurse -Force
+  New-Item -ItemType Directory -Path $dataDir -Force | Out-Null
+  $suffix = [guid]::NewGuid().ToString('N')
+  $stage = Join-Path $dataDir ('.app-stage-' + $suffix)
+  $previous = Join-Path $dataDir ('.app-previous-' + $suffix)
+  $existingMcp = @(Get-Process -Name AntigravitySplashMcp -ErrorAction SilentlyContinue |
+    Where-Object { $_.Path -eq $deployedMcpExe }).Count -gt 0
+  try {
+    foreach ($folder in @('', 'assets', 'ui', 'docs', 'tools')) {
+      New-Item -ItemType Directory -Path (Join-Path $stage $folder) -Force | Out-Null
     }
-  }
+    foreach ($file in @($srcExe, $srcMcpExe, $srcLoader)) {
+      Copy-Item -LiteralPath $file -Destination $stage
+    }
+    foreach ($sub in @('runtime', 'animations')) {
+      Copy-Item -LiteralPath (Join-Path $rootDir "assets\$sub") -Destination (Join-Path $stage 'assets') -Recurse
+    }
+    foreach ($file in @('splash-config.default.json', 'config.schema.json', 'VERSION', 'bundle-manifest.json')) {
+      $source = Join-Path $rootDir $file
+      if (Test-Path -LiteralPath $source) { Copy-Item -LiteralPath $source -Destination $stage }
+    }
+    Copy-Item -LiteralPath (Join-Path $rootDir 'tools\mcp-contract.json') -Destination $stage
+    Copy-Item -LiteralPath $srcUiHtml -Destination (Join-Path $stage 'ui\manager.html')
+    Copy-Item -LiteralPath (Join-Path $rootDir 'docs\ANIMATION-GUIDE.md') -Destination (Join-Path $stage 'docs')
+    foreach ($notice in @('WebView2Loader-LICENSE.txt', 'WebView2Loader-NOTICE.txt')) {
+      Copy-Item -LiteralPath (Join-Path $rootDir "windows\third-party\$notice") -Destination (Join-Path $stage 'docs')
+    }
+    foreach ($file in @('install.ps1', 'uninstall.ps1')) {
+      Copy-Item -LiteralPath (Join-Path $rootDir "windows\$file") -Destination (Join-Path $stage 'tools')
+    }
+    $bat = Join-Path $rootDir '一键卸载.bat'
+    if (Test-Path -LiteralPath $bat) { Copy-Item -LiteralPath $bat -Destination (Join-Path $stage 'tools') }
 
-  foreach ($f in @('splash-config.default.json', 'config.schema.json', 'VERSION')) {
-    $sf = Join-Path $rootDir $f
-    if (Test-Path $sf) { Copy-Item -Path $sf -Destination (Join-Path $runtimeDir $f) -Force }
-  }
+    foreach ($file in @('AntigravitySplash.exe', 'AntigravitySplashMcp.exe')) {
+      if ((Get-Item -LiteralPath (Join-Path $stage $file)).VersionInfo.ProductVersion -ne $sourceVersion) {
+        throw "暂存二进制版本不匹配：$file"
+      }
+    }
+    if ((Get-FileHash -Algorithm SHA256 (Join-Path $stage 'WebView2Loader.dll')).Hash -ne '462b36fd1be6ca9f7563466a89e57c41ef4a4def3e0a84fa885d203aea4a3aaf') {
+      throw '暂存 WebView2Loader.dll 校验失败。'
+    }
+    foreach ($file in @('config.schema.json', 'splash-config.default.json', 'mcp-contract.json')) {
+      Get-Content -LiteralPath (Join-Path $stage $file) -Raw -Encoding UTF8 | ConvertFrom-Json | Out-Null
+    }
+    foreach ($file in @('ui\manager.html', 'assets\runtime\host.html', 'assets\runtime\runtime.js', 'assets\animations\pulse-dots\animation.js')) {
+      if ((Get-Item -LiteralPath (Join-Path $stage $file)).Length -eq 0) { throw "暂存文件为空：$file" }
+    }
 
-  if (Test-Path $srcUiHtml) {
-    Copy-Item -Path $srcUiHtml -Destination $deployedUiHtml -Force
-  }
-
-  $guideSrc = Join-Path $rootDir 'docs\ANIMATION-GUIDE.md'
-  if (Test-Path $guideSrc) {
-    Copy-Item -Path $guideSrc -Destination (Join-Path $runtimeDir 'docs\ANIMATION-GUIDE.md') -Force
-  }
-
-  # 部署维护脚本供面板“修复快捷方式”和“一键卸载”使用（SPEC §6.6）
-  foreach ($scFile in @('install.ps1', 'uninstall.ps1')) {
-    $sf = Join-Path $rootDir "windows\$scFile"
-    if (Test-Path $sf) { Copy-Item -Path $sf -Destination (Join-Path $runtimeDir "tools\$scFile") -Force }
-  }
-  $batUninst = Join-Path $rootDir '一键卸载.bat'
-  if (Test-Path $batUninst) {
-    Copy-Item -Path $batUninst -Destination (Join-Path $runtimeDir 'tools\一键卸载.bat') -Force
+    if (Test-Path -LiteralPath $runtimeDir) { [IO.Directory]::Move($runtimeDir, $previous) }
+    try {
+      [IO.Directory]::Move($stage, $runtimeDir)
+    } catch {
+      if (Test-Path -LiteralPath $previous) { [IO.Directory]::Move($previous, $runtimeDir) }
+      throw
+    }
+    $script:ReplacedRunningMcp = $existingMcp
+    Get-ChildItem -LiteralPath $dataDir -Directory -Filter '.app-previous-*' |
+      Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+  } finally {
+    if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
   }
 
   # 写入 install-info.json 供 Skill 动态定位源码目录与版本

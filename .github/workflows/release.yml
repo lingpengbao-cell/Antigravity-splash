@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       animations_ref:
-        description: 'Animations repo branch, tag, or commit SHA (default: main)'
+        description: 'Animations commit SHA (uses the pinned SHA by default)'
         required: false
-        default: 'main'
+        default: ''
       release_tag:
         description: 'Optional release tag to publish (e.g. v3.0.4; leave empty to build artifacts only)'
         required: false
@@ -43,6 +43,12 @@ jobs:
 
       - name: Read animations-source.json & resolve inputs
         id: resolve
+        env:
+          INPUT_ANIMATIONS_REF: ${{ inputs.animations_ref }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          PAYLOAD_ANIMATIONS_SHA: ${{ github.event.client_payload.animations_sha }}
+          PAYLOAD_RELEASE_TAG: ${{ github.event.client_payload.release_tag }}
         run: |
           REPO="$(python3 -c 'import json; print(json.load(open("tools/animations-source.json"))["repository"])')"
           DEFAULT_REF="$(python3 -c 'import json; print(json.load(open("tools/animations-source.json")).get("defaultRef", "main"))')"
@@ -58,16 +64,16 @@ jobs:
             RELEASE_TAG="${GITHUB_REF_NAME}"
             SHOULD_PUBLISH="true"
           elif [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
-            ANIME_REF="${{ inputs.animations_ref }}"
+            ANIME_REF="${INPUT_ANIMATIONS_REF}"
             [ -z "${ANIME_REF}" ] && ANIME_REF="${DEFAULT_REF}"
-            RELEASE_TAG="${{ inputs.release_tag }}"
-            IS_PRERELEASE="${{ inputs.prerelease }}"
+            RELEASE_TAG="${INPUT_RELEASE_TAG}"
+            IS_PRERELEASE="${INPUT_PRERELEASE}"
             if [ -n "${RELEASE_TAG}" ]; then
               SHOULD_PUBLISH="true"
             fi
           elif [ "${GITHUB_EVENT_NAME}" = "repository_dispatch" ]; then
-            PAYLOAD_REF="${{ github.event.client_payload.animations_ref }}"
-            PAYLOAD_TAG="${{ github.event.client_payload.release_tag }}"
+            PAYLOAD_REF="${PAYLOAD_ANIMATIONS_SHA}"
+            PAYLOAD_TAG="${PAYLOAD_RELEASE_TAG}"
             [ -n "${PAYLOAD_REF}" ] && ANIME_REF="${PAYLOAD_REF}"
             if [ -n "${PAYLOAD_TAG}" ]; then
               RELEASE_TAG="${PAYLOAD_TAG}"
@@ -76,6 +82,11 @@ jobs:
             fi
             IS_DRAFT="true"
             SHOULD_PUBLISH="true"
+          fi
+
+          if ! [[ "${ANIME_REF}" =~ ^[a-f0-9]{40}$ ]]; then
+            echo "::error::Supply the animation repository's full commit SHA."
+            exit 1
           fi
 
           echo "animations_repo=${REPO}" >> "${GITHUB_OUTPUT}"
@@ -97,6 +108,7 @@ jobs:
         id: validate
         run: |
           ANIME_SHA="$(git -C _external_animations rev-parse HEAD)"
+          test "${ANIME_SHA}" = "${{ steps.resolve.outputs.animations_ref }}"
           echo "animations_sha=${ANIME_SHA}" >> "${GITHUB_OUTPUT}"
           echo "animations_sha=${ANIME_SHA}" >> "${GITHUB_ENV}"
 

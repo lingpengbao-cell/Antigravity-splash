@@ -8,6 +8,7 @@ struct CliOptions {
     var forceSplash: Bool = false
     var fromAgent: Bool = false
     var targetPid: pid_t? = nil
+    var hostObservedNs: UInt64? = nil
     var debugOverlay: Bool = false
     var rateOverride: Double? = nil
     var modeOverride: String? = nil
@@ -21,6 +22,7 @@ struct CliOptions {
 final class SplashWindow: NSWindow {
     var onSkipRequested: (() -> Void)?
     var isDevWindow: Bool = false
+    var buttonOnly = false
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 
@@ -29,25 +31,31 @@ final class SplashWindow: NSWindow {
         return isDevWindow ? super.constrainFrameRect(frameRect, to: screen) : frameRect
     }
 
-    override func keyDown(with event: NSEvent) {
-        if !isDevWindow && (event.keyCode == 53 || event.keyCode == 49) {
+    override func sendEvent(_ event: NSEvent) {
+        if !isDevWindow && (
+            (event.type == .keyDown && (event.keyCode == 53 || (event.keyCode == 49 && !buttonOnly))) ||
+            (!buttonOnly && (event.type == .leftMouseDown || event.type == .rightMouseDown))
+        ) {
             onSkipRequested?()
             return
         }
-        super.keyDown(with: event)
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        if !isDevWindow { onSkipRequested?() }
-        super.mouseDown(with: event)
+        super.sendEvent(event)
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler {
+final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var target: WKScriptMessageHandler?
+    init(_ target: WKScriptMessageHandler) { self.target = target }
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        target?.userContentController(controller, didReceive: message)
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate {
     private let cli: CliOptions
     private var config: SplashConfig
     private var state: StateData
-    private let startTime: Date
+    private let startTime: UInt64
     private let targetBundleId: String
 
     private var resolvedTheme: String = "light"
@@ -67,6 +75,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var maxWaitTimer: Timer?
     private var readinessTimer: Timer?
     private var simulateReadyTimer: Timer?
+    private var firstFrameTimer: Timer?
+    private var selectedAnimation: AnimationInfo?
+    private var selectedDigest = ""
+    private var currentPackageId: String?
+    private var fallbackPackageId: String?
+    private var failedPackageReason: String?
+    private var firstFrameSeen = false
+    private var fallbackRequested = false
+    private var hostLaunchMs = -1
+    private var webviewReadyMs = -1
+    private var firstFrameMs = -1
+    private var clickThroughMs = -1
 
     private var outgoingQueue: [String] = []
     private var jsReady: Bool = false
@@ -75,14 +95,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var finished: Bool = false
 
     private var candidateWinNum: Int? = nil
-    private var candidateFirstSeen: Date? = nil
+    private var candidateFirstSeen: Int? = nil
     private var readyWindow: DetectedMacWindow? = nil
     private var exitReason: String = "completed"
     private var appReadyMs: Int = -1
     private var shouldIncrementPlayCount: Bool = false
     private var splashLockFd: Int32 = -1
 
-    init(cli: CliOptions, config: SplashConfig, state: StateData, startTime: Date) {
+    init(cli: CliOptions, config: SplashConfig, state: StateData, startTime: UInt64) {
         self.cli = cli
         self.config = config
         self.state = state
@@ -91,12 +111,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         super.init()
     }
 
-    private var elapsedMs: Int { Int(Date().timeIntervalSince(startTime) * 1000.0) }
+    private var elapsedMs: Int { Int((DispatchTime.now().uptimeNanoseconds - startTime) / 1_000_000) }
 
     private func acquireSplashLock() -> Bool {
         try? FileManager.default.createDirectory(at: SplashPaths.dataDir, withIntermediateDirectories: true)
-        let fd = open(SplashPaths.splashLockURL.path, O_CREAT | O_RDWR, 0o600)
-        guard fd >= 0 else { return true }
+        let fd = open(SplashPaths.splashLockURL.path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else {
+            SplashLogger.shared.warn("Could not open splash lock; skipping overlay.")
+            return false
+        }
         if flock(fd, LOCK_EX | LOCK_NB) != 0 {
             close(fd)
             return false
@@ -115,11 +138,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let isNonLaunch = cli.previewMode || cli.devMode
-        if !isNonLaunch && !acquireSplashLock() {
-            SplashLogger.shared.info("Another splash instance is already active; exiting.")
-            NSApp.terminate(nil)
-            return
-        }
         let alreadyRunning = !isNonLaunch && !cli.fromAgent && MacAppLocator.isAntigravityRunning(config: config)
         let shouldPlay: Bool
         if isNonLaunch || cli.forceSplash {
@@ -130,8 +148,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             shouldPlay = config.enabled && (!config.coldStartOnly || !alreadyRunning)
         }
 
-        if !isNonLaunch && !cli.fromAgent { launchAntigravity() }
-        guard shouldPlay else {
+        if !isNonLaunch && !cli.fromAgent {
+            let appURL = MacAppLocator.resolveTargetAppURL(config: config)
+            let options = NSWorkspace.OpenConfiguration()
+            options.activates = !shouldPlay
+            options.arguments = cli.forwardArgs
+            NSWorkspace.shared.openApplication(at: appURL, configuration: options) { [weak self] _, error in
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    if let error = error {
+                        SplashLogger.shared.error("Could not start Antigravity at \(appURL.path): \(error.localizedDescription)")
+                        NSApp.terminate(nil)
+                        return
+                    }
+                    self.hostLaunchMs = self.elapsedMs
+                    self.startOverlayIfNeeded(shouldPlay, nonLaunch: false)
+                }
+            }
+        } else {
+            startOverlayIfNeeded(shouldPlay, nonLaunch: isNonLaunch)
+        }
+    }
+
+    private func startOverlayIfNeeded(_ shouldPlay: Bool, nonLaunch: Bool) {
+        guard shouldPlay, (cli.devMode || acquireSplashLock()) else {
             releaseSplashLock()
             NSApp.terminate(nil)
             return
@@ -140,27 +180,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let catalog = AnimationCatalog.scanAll()
         let (selectedOpt, cursorMutated) = AnimationCatalog.selectAnimation(
             catalog: catalog, config: config, state: &state,
-            cliOverride: cli.animationOverride, previewMode: isNonLaunch)
+            cliOverride: cli.animationOverride, previewMode: nonLaunch)
         guard let selected = selectedOpt else {
             SplashLogger.shared.error("No valid animations found.")
             NSApp.terminate(nil)
             return
         }
-        if cursorMutated { StateStore.save(state) }
-        actualAnimationId = selected.id
-        let fallbackAnim = catalog.first(where: { $0.valid && $0.id == "gemini-hello" })
-            ?? catalog.first(where: { $0.valid && $0.id == "pulse-dots" })
-            ?? selected
+        if cursorMutated {
+            do { try StateStore.update { $0.animationCursor += 1 } }
+            catch { SplashLogger.shared.warn("Could not advance animation cursor: \(error.localizedDescription)") }
+        }
+        let fallbackAnim = AnimationCatalog.offlineFallback(catalog) ?? selected
+        let fingerprint = nonLaunch ? "" : selected.fingerprint()
+        if !nonLaunch, let previous = state.quarantine[selected.id],
+           state.matchingFailure(selected, digest: fingerprint) == nil {
+            do {
+                try StateStore.update { latest in
+                    if let record = latest.quarantine[selected.id], record.version == previous.version,
+                       record.digest == previous.digest { latest.quarantine.removeValue(forKey: selected.id) }
+                }
+            } catch { SplashLogger.shared.warn("Could not clear stale quarantine: \(error.localizedDescription)") }
+        }
+        let quarantined = !nonLaunch && selected.id != fallbackAnim.id &&
+            state.matchingFailure(selected, digest: fingerprint)?.quarantined == true
+        let playing = quarantined ? fallbackAnim : selected
+        selectedAnimation = playing
+        selectedDigest = quarantined ? playing.fingerprint() : fingerprint
+        fallbackPackageId = fallbackAnim.id
+        actualAnimationId = playing.id
+        if quarantined { didFallback = true; fallbackReason = "quarantined" }
 
         let reducedMotion = MacThemeProbe.detectReducedMotion()
         resolvedTheme = MacThemeProbe.resolveExitTheme(config.exitTheme)
-        resolvedPlayMode = resolvePlayMode(animId: selected.id, reducedMotion: reducedMotion)
+        resolvedPlayMode = quarantined ? "compact" : resolvePlayMode(animId: playing.id, reducedMotion: reducedMotion)
         let placement = MacAppLocator.resolveInitialPlacement(
             config: config, state: state, isPreview: cli.previewMode, targetBundleId: targetBundleId)
         SplashLogger.shared.info("macOS placement: rect=\(placement.nsRect) max=\(placement.isMaximized) full=\(placement.isFullScreen) source=\(placement.source)")
 
         showSplashWindow(
-            selected: selected, fallbackAnim: fallbackAnim, catalog: catalog,
+            selected: playing, fallbackAnim: fallbackAnim, catalog: catalog,
             placement: placement, reducedMotion: reducedMotion)
     }
 
@@ -170,16 +228,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let cfg = config.playMode.lowercased()
         if cfg == "full" || cfg == "compact" || cfg == "minimal" { return cfg }
         return state.animationPlayCount(animId) < config.fullPlaysBeforeCompact ? "full" : "compact"
-    }
-
-    private func launchAntigravity() {
-        let appURL = URL(fileURLWithPath: config.macAppPath)
-        if FileManager.default.fileExists(atPath: appURL.path) {
-            let openCfg = NSWorkspace.OpenConfiguration()
-            openCfg.activates = false
-            openCfg.arguments = cli.forwardArgs
-            NSWorkspace.shared.openApplication(at: appURL, configuration: openCfg, completionHandler: nil)
-        }
     }
 
     private func showSplashWindow(selected: AnimationInfo, fallbackAnim: AnimationInfo, catalog: [AnimationInfo], placement: InitialMacPlacement, reducedMotion: Bool) {
@@ -223,6 +271,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         cfgDict["previewMode"] = cli.previewMode
         cfgDict["devMode"] = isDev
         cfgDict["locale"] = Locale.current.identifier
+        cfgDict["safeArea"] = safeAreaInsets(for: win)
         cfgDict["resolvedAnimation"] = selected.buildResolvedSpec(config: config)
         cfgDict["fallbackAnimation"] = fallbackAnim.buildResolvedSpec(config: config)
         if isDev {
@@ -231,13 +280,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
         let cfgJson: String
         if let data = try? JSONSerialization.data(withJSONObject: cfgDict), let s = String(data: data, encoding: .utf8) {
-            cfgJson = s
+            cfgJson = escapeJavaScriptJSON(s)
         } else {
             cfgJson = "{}"
         }
 
         let userContent = WKUserContentController()
-        userContent.add(self, name: "splash")
+        userContent.add(WeakScriptMessageHandler(self), name: "splash")
         userContent.addUserScript(WKUserScript(
             source: "window.__AG_SPLASH_CONFIG__ = \(cfgJson);",
             injectionTime: .atDocumentStart,
@@ -252,6 +301,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         webCfg.setURLSchemeHandler(handler, forURLScheme: "agsplash")
 
         let wv = WKWebView(frame: NSRect(origin: .zero, size: win.frame.size), configuration: webCfg)
+        wv.navigationDelegate = self
         wv.setValue(false, forKey: "drawsBackground")
         wv.autoresizingMask = [.width, .height]
         win.contentView = wv
@@ -271,19 +321,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
     }
 
+    private func safeAreaInsets(for window: NSWindow) -> [String: CGFloat] {
+        guard activeCoverFullScreen, let insets = (window.screen ?? NSScreen.main)?.safeAreaInsets else { return [:] }
+        return ["top": insets.top, "right": insets.right, "bottom": insets.bottom, "left": insets.left]
+    }
+
     @objc private func handleScreenParametersChanged() {
-        guard !cli.devMode, activeCoverFullScreen, let win = window else { return }
-        if let scr = win.screen ?? NSScreen.main ?? NSScreen.screens.first {
-            win.setFrame(scr.frame, display: true)
+        guard !fadeStarted, !cli.devMode, let win = window else { return }
+        if activeCoverFullScreen, let screen = win.screen ?? NSScreen.main {
+            win.setFrame(screen.frame, display: true)
+        } else if let screen = NSScreen.main, !NSScreen.screens.contains(where: { $0.frame.intersects(win.frame) }) {
+            win.setFrameOrigin(screen.visibleFrame.origin)
+        }
+        sendToJs(["type": "safe-area", "insets": safeAreaInsets(for: win)])
+    }
+
+    private func scheduleFirstFrameDeadline(_ delay: Int) {
+        firstFrameTimer?.invalidate()
+        firstFrameTimer = Timer(timeInterval: Double(delay) / 1000, repeats: false) { [weak self] _ in
+            self?.handleFirstFrameDeadline()
+        }
+        if let timer = firstFrameTimer { RunLoop.main.add(timer, forMode: .common) }
+    }
+
+    private func handleFirstFrameDeadline() {
+        guard !fadeStarted, !finished, !firstFrameSeen else { return }
+        if currentPackageId == selectedAnimation?.id, currentPackageId != nil {
+            failedPackageReason = failedPackageReason ?? "first-frame-timeout"
+        }
+        let remaining = config.watchdogMs - elapsedMs
+        if jsReady, let current = currentPackageId, current != fallbackPackageId,
+           !fallbackRequested, remaining >= 700 {
+            fallbackRequested = true
+            sendToJs(["type": "first-frame-fallback"])
+            scheduleFirstFrameDeadline(min(config.firstFrameTimeoutMs, remaining - 200))
+        } else {
+            startNativeFade(durationMs: 200, reason: jsReady ? "first-frame-timeout" : "load-timeout", stopRuntime: true)
         }
     }
 
     private func startTimers() {
-        let wdSec = max(2.0, Double(config.watchdogMs) / 1000.0)
+        scheduleFirstFrameDeadline(config.firstFrameTimeoutMs)
+        let wdSec = max(0.2, Double(config.watchdogMs - elapsedMs) / 1000.0)
         watchdogTimer = Timer.scheduledTimer(withTimeInterval: wdSec, repeats: false) { [weak self] _ in
             guard let self = self, !self.finished else { return }
-            self.exitReason = "watchdog"
-            self.startNativeFade(durationMs: 200)
+            self.startNativeFade(durationMs: 200, reason: "watchdog", stopRuntime: true)
         }
         if cli.previewMode {
             if let sim = cli.simulateReadyMs, sim > 0 {
@@ -296,128 +378,284 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         } else if config.waitForApp {
             maxWaitTimer = Timer.scheduledTimer(withTimeInterval: Double(config.maxWaitForAppMs) / 1000.0, repeats: false) { [weak self] _ in
                 guard let self = self, !self.appReadySent else { return }
-                self.exitReason = "app-timeout"
-                self.sendToJs(["type": "force-exit", "reason": "app-timeout"])
+                self.startNativeFade(durationMs: 200, reason: "app-timeout", stopRuntime: true)
             }
             readinessTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
                 self?.pollReadiness()
             }
         } else {
-            markAppReady()
+            sendToJs(["type": "app-ready"])
+            readinessTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+                self?.pollReadiness()
+            }
         }
     }
 
     private func pollReadiness() {
-        guard !finished else { return }
+        guard !finished && !fadeStarted else { return }
+        if hostLaunchMs < 0, let pid = cli.targetPid,
+           NSRunningApplication(processIdentifier: pid)?.isFinishedLaunching == true {
+            hostLaunchMs = elapsedMs
+        }
         guard let found = MacAppLocator.findAntigravityMainWindow(bundleId: targetBundleId) else {
             candidateWinNum = nil; candidateFirstSeen = nil; return
         }
         if candidateWinNum != found.windowNumber {
             candidateWinNum = found.windowNumber
-            candidateFirstSeen = Date()
+            candidateFirstSeen = elapsedMs
             return
         }
-        if let first = candidateFirstSeen, Int(Date().timeIntervalSince(first) * 1000) >= config.readySettleMs {
+        if let first = candidateFirstSeen, elapsedMs - first >= config.readySettleMs {
             readinessTimer?.invalidate()
             maxWaitTimer?.invalidate()
             readyWindow = found
             appReadyMs = elapsedMs
+            if config.windowMode == "matchApp", found.isFullScreen, let window = window {
+                activeCoverFullScreen = true
+                window.level = .screenSaver
+                window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+                window.setFrame(found.nsRect, display: true)
+                sendToJs(["type": "safe-area", "insets": safeAreaInsets(for: window)])
+            }
+            if config.alignCorrection, config.windowMode == "matchApp",
+               !found.isFullScreen, let window = window {
+                if activeCoverFullScreen {
+                    activeCoverFullScreen = false
+                    window.level = .floating
+                    window.collectionBehavior = [.fullScreenAuxiliary]
+                    sendToJs(["type": "safe-area", "insets": safeAreaInsets(for: window)])
+                }
+                let from = window.frame
+                let to = found.nsRect
+                let error = max(abs(from.minX - to.minX), abs(from.maxX - to.maxX),
+                                abs(from.minY - to.minY), abs(from.maxY - to.maxY))
+                if error > 8 {
+                    appReadySent = true
+                    NSAnimationContext.runAnimationGroup({ ctx in
+                        ctx.duration = 0.180
+                        ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.33, 1, 0.68, 1)
+                        window.animator().setFrame(to, display: true)
+                    }, completionHandler: { [weak self] in
+                        self?.sendToJs(["type": "app-ready"])
+                    })
+                    return
+                }
+            }
             markAppReady()
         }
     }
 
     private func markAppReady() {
-        guard !appReadySent else { return }
+        guard !appReadySent && !fadeStarted else { return }
         appReadySent = true
         if appReadyMs < 0 { appReadyMs = elapsedMs }
         sendToJs(["type": "app-ready"])
     }
 
     private func handleUserSkip() {
-        guard !finished && !fadeStarted else { return }
-        exitReason = "skipped"
-        shouldIncrementPlayCount = true
-        if !jsReady { startNativeFade(durationMs: config.skipFadeMs); return }
-        sendToJs(["type": "skip"])
+        startNativeFade(durationMs: config.skipFadeMs, reason: "skipped", stopRuntime: true)
     }
 
-    private func startNativeFade(durationMs: Int) {
-        guard !fadeStarted else { return }
+    private func startNativeFade(durationMs: Int, reason: String, stopRuntime: Bool = false) {
+        guard !fadeStarted, !finished, let window = window else { return }
+        exitReason = reason
+        shouldIncrementPlayCount = reason == "completed" || reason == "skipped" || reason == "app-timeout"
+        if stopRuntime && jsReady { sendToJs(["type": "native-exit"]) }
         fadeStarted = true
-        window?.ignoresMouseEvents = true
-        let sec = max(0.02, Double(durationMs) / 1000.0)
+        firstFrameTimer?.invalidate()
+        releaseInput()
+        let sec = Double(max(20, min(durationMs, 1000))) / 1000
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = sec
-            self.window?.animator().alphaValue = 0.0
-        }, completionHandler: { [weak self] in
-            self?.finishAndTerminate()
-        })
+            window.animator().alphaValue = 0.0
+        }, completionHandler: { [weak self] in self?.finishAndTerminate() })
+        // The window server can defer animation completion during a display change.
+        DispatchQueue.main.asyncAfter(deadline: .now() + sec + 0.05) { [weak self] in self?.finishAndTerminate() }
+    }
+
+    private func releaseInput() {
+        guard clickThroughMs < 0 else { return }
+        window?.ignoresMouseEvents = true
+        clickThroughMs = elapsedMs
+        if !cli.previewMode && !cli.devMode {
+            MacAppLocator.focusAntigravity(detectedPID: readyWindow?.ownerPID ?? cli.targetPid, bundleId: targetBundleId)
+        }
+    }
+
+    private func escapeJavaScriptJSON(_ json: String) -> String {
+        json.replacingOccurrences(of: "</", with: "<\\/")
+            .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+            .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
     }
 
     private func sendToJs(_ obj: [String: Any]) {
-        guard let data = try? JSONSerialization.data(withJSONObject: obj),
-              let json = String(data: data, encoding: .utf8) else { return }
+        guard !finished, !fadeStarted, let data = try? JSONSerialization.data(withJSONObject: obj) else { return }
+        let json = escapeJavaScriptJSON(String(decoding: data, as: UTF8.self))
         if !jsReady || webView == nil { outgoingQueue.append(json); return }
         webView?.evaluateJavaScript("window.__agSplash && window.__agSplash.receive(\(json));", completionHandler: nil)
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard let dict = message.body as? [String: Any], let type = dict["type"] as? String else { return }
+        guard !finished, message.name == "splash", message.frameInfo.isMainFrame,
+              let url = message.frameInfo.request.url, url.scheme == "agsplash", url.host == "assets",
+              url.path == (cli.devMode ? "/runtime/dev.html" : "/runtime/host.html"),
+              let dict = message.body as? [String: Any],
+              let type = dict["type"] as? String, type.utf8.count <= 32,
+              JSONSerialization.isValidJSONObject(dict),
+              let data = try? JSONSerialization.data(withJSONObject: dict), data.count <= 16_384 else { return }
+        if fadeStarted && type != "done" { return }
         switch type {
         case "ready":
+            guard !jsReady else { return }
             jsReady = true
+            webviewReadyMs = elapsedMs
+            SplashLogger.shared.info("WebView ready at \(webviewReadyMs)ms")
             for q in outgoingQueue {
                 webView?.evaluateJavaScript("window.__agSplash && window.__agSplash.receive(\(q));", completionHandler: nil)
             }
             outgoingQueue.removeAll()
-        case "animation":
-            if let id = dict["id"] as? String { actualAnimationId = id }
-            didFallback = (dict["fallback"] as? Bool) ?? false
-            fallbackReason = (dict["fallbackReason"] as? String) ?? ""
-        case "error":
-            SplashLogger.shared.error("JS error: \(dict["message"] ?? "")")
-        case "fade":
-            let dur = (dict["durationMs"] as? NSNumber)?.intValue ?? 280
-            startNativeFade(durationMs: dur)
-        case "done":
-            if let r = dict["reason"] as? String { exitReason = r }
-            if let a = (dict["avgFrameMs"] as? NSNumber)?.doubleValue { avgFrameMs = a }
-            if let m = (dict["maxFrameMs"] as? NSNumber)?.doubleValue { maxFrameMs = m }
-            if exitReason == "completed" || exitReason == "skipped" || exitReason == "app-timeout" {
-                shouldIncrementPlayCount = true
+        case "animation-loading":
+            guard jsReady, let id = dict["id"] as? String,
+                  id == selectedAnimation?.id || id == fallbackPackageId else { return }
+            currentPackageId = id
+            window?.buttonOnly = false
+            if dict["fallback"] as? Bool == true {
+                if !fallbackRequested { scheduleFirstFrameDeadline(config.firstFrameTimeoutMs) }
+                fallbackRequested = true
             }
-            if !fadeStarted { finishAndTerminate() }
-        default:
-            break
+            firstFrameSeen = false
+        case "first-frame":
+            guard !firstFrameSeen, let id = dict["animationId"] as? String, id == currentPackageId,
+                  let mode = dict["mode"] as? String, ["full", "compact", "minimal"].contains(mode),
+                  let render = dict["renderMs"] as? Double, render.isFinite, render >= 0 else { return }
+            firstFrameSeen = true
+            resolvedPlayMode = mode
+            if firstFrameMs < 0 { firstFrameMs = elapsedMs }
+            firstFrameTimer?.invalidate()
+            SplashLogger.shared.info("First frame: \(id), mode=\(mode), elapsed=\(elapsedMs)ms, render=\(render)ms")
+            window?.buttonOnly = dict["skipBehavior"] as? String == "buttonOnly"
+        case "animation":
+            guard let id = dict["id"] as? String, id == currentPackageId else { return }
+            actualAnimationId = id
+            if dict["fallback"] as? Bool == true {
+                didFallback = true
+                fallbackReason = String((dict["fallbackReason"] as? String ?? "").prefix(256))
+            }
+        case "error":
+            guard let stage = dict["stage"] as? String,
+                  ["load", "preload", "mount", "render", "exit", "first-frame"].contains(stage),
+                  let id = dict["animationId"] as? String, id == currentPackageId else { return }
+            let detail = String((dict["message"] as? String ?? "").prefix(256))
+            SplashLogger.shared.error("Animation \(id) \(stage): \(detail)")
+            if id == selectedAnimation?.id { failedPackageReason = stage + ": " + detail }
+        case "skip":
+            handleUserSkip()
+        case "exit-start":
+            releaseInput()
+        case "fade", "done":
+            let reason = dict["reason"] as? String ?? "completed"
+            guard ["completed", "skipped", "app-timeout", "load-timeout", "first-frame-timeout", "render-crash"].contains(reason) else { return }
+            if type == "done" {
+                if let avg = dict["avgFrameMs"] as? Double, avg.isFinite { avgFrameMs = max(0, avg) }
+                if let max = dict["maxFrameMs"] as? Double, max.isFinite { maxFrameMs = Swift.max(0, max) }
+            }
+            startNativeFade(durationMs: (dict["durationMs"] as? NSNumber)?.intValue ?? 200, reason: reason)
+        default: break
         }
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        let url = action.request.url
+        let entry = cli.devMode ? "/runtime/dev.html" : "/runtime/host.html"
+        let allowed = action.targetFrame?.isMainFrame == true && url?.scheme == "agsplash" &&
+            url?.host == "assets" && url?.path == entry
+        decisionHandler(allowed ? .allow : .cancel)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
+                 decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        if response.isForMainFrame, let status = (response.response as? HTTPURLResponse)?.statusCode, status >= 400 {
+            decisionHandler(.cancel)
+            SplashLogger.shared.warn("WebView main document returned HTTP \(status).")
+            startNativeFade(durationMs: 200, reason: "nav-failed")
+        } else { decisionHandler(.allow) }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        navigationFailed(error)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        navigationFailed(error)
+    }
+
+    private func navigationFailed(_ error: Error) {
+        if (error as NSError).code == NSURLErrorCancelled { return }
+        SplashLogger.shared.warn("WebView navigation failed: \(error.localizedDescription)")
+        startNativeFade(durationMs: 200, reason: "nav-failed")
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        SplashLogger.shared.warn("WebView rendering process terminated.")
+        startNativeFade(durationMs: 200, reason: "render-crash")
+    }
+
+    private func cleanup() {
+        NotificationCenter.default.removeObserver(self)
+        [watchdogTimer, maxWaitTimer, readinessTimer, simulateReadyTimer, firstFrameTimer].forEach { $0?.invalidate() }
+        webView?.navigationDelegate = nil
+        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "splash")
+        webView?.stopLoading()
+        window?.orderOut(nil)
+        window?.contentView = nil
+        webView = nil
+        schemeHandler = nil
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        cleanup()
+        releaseSplashLock()
     }
 
     private func finishAndTerminate() {
         guard !finished else { return }
         finished = true
+        cleanup()
         if !cli.previewMode && !cli.devMode {
-            if shouldIncrementPlayCount {
-                state.incrementPlayCount(actualAnimationId)
-                state.lastAnimationId = actualAnimationId
+            do {
+                try StateStore.update { state in
+                    if let package = selectedAnimation {
+                        if let reason = failedPackageReason { state.recordFailure(package, digest: selectedDigest, reason: reason) }
+                        else if firstFrameSeen && actualAnimationId == package.id && exitReason == "completed" {
+                            state.clearFailure(package, digest: selectedDigest)
+                        }
+                    }
+                    if shouldIncrementPlayCount {
+                        state.incrementPlayCount(actualAnimationId)
+                        state.lastAnimationId = actualAnimationId
+                    }
+                    state.lastResolvedTheme = resolvedTheme
+                    if let w = readyWindow {
+                        let cg = MacAppLocator.nsRectToCGRect(w.nsRect)
+                        state.lastWindowBounds = WindowBounds(
+                            x: Double(cg.origin.x), y: Double(cg.origin.y),
+                            width: Double(cg.size.width), height: Double(cg.size.height),
+                            maximized: w.isMaximized, fullscreen: w.isFullScreen, monitorId: w.monitorId)
+                    }
+                }
+            } catch {
+                SplashLogger.shared.warn("Could not persist splash state: \(error.localizedDescription)")
             }
-            state.lastResolvedTheme = resolvedTheme
-            if let w = readyWindow {
-                let cg = MacAppLocator.nsRectToCGRect(w.nsRect)
-                state.lastWindowBounds = WindowBounds(
-                    x: Double(cg.origin.x), y: Double(cg.origin.y),
-                    width: Double(cg.size.width), height: Double(cg.size.height),
-                    maximized: w.isMaximized, fullscreen: w.isFullScreen, monitorId: w.monitorId)
-            }
-            StateStore.save(state)
             let iso = ISO8601DateFormatter().string(from: Date())
             StateStore.appendRunRecord(RunRecord(
                 ts: iso, version: SplashPaths.appVersion, animationId: actualAnimationId,
                 fallback: didFallback, fallbackReason: fallbackReason,
                 mode: resolvedPlayMode, theme: resolvedTheme, windowMode: config.windowMode,
                 appReadyMs: appReadyMs, exitReason: exitReason, durationMs: elapsedMs,
-                avgFrameMs: avgFrameMs, maxFrameMs: maxFrameMs
+                avgFrameMs: avgFrameMs, maxFrameMs: maxFrameMs, hostLaunchMs: hostLaunchMs,
+                webviewReadyMs: webviewReadyMs, firstFrameMs: firstFrameMs, clickThroughMs: clickThroughMs
             ), maxRuns: config.maxRuns)
-            MacAppLocator.focusAntigravity(detectedPID: readyWindow?.ownerPID ?? cli.targetPid, bundleId: targetBundleId)
         }
         releaseSplashLock()
         NSApp.terminate(nil)
@@ -435,6 +673,8 @@ func parseArgs() -> CliOptions {
         case "--dev": opts.devMode = true
         case "--force-splash": opts.forceSplash = true
         case "--from-agent": opts.fromAgent = true
+        case "--host-observed-ns":
+            if i + 1 < args.count { i += 1; opts.hostObservedNs = UInt64(args[i]) }
         case "--target-pid": if i + 1 < args.count { i += 1; if let p = Int32(args[i]) { opts.targetPid = pid_t(p) } }
         case "--debug": opts.debugOverlay = true
         case "--animation": if i + 1 < args.count { i += 1; opts.animationOverride = args[i] }
@@ -450,9 +690,12 @@ func parseArgs() -> CliOptions {
     return opts
 }
 
-let startTime = Date()
-SplashLogger.shared.initLog()
+let processStart = DispatchTime.now().uptimeNanoseconds
 let cli = parseArgs()
+let startTime = cli.hostObservedNs.flatMap { observed in
+    cli.fromAgent && observed <= processStart && processStart - observed <= 120_000_000_000 ? observed : nil
+} ?? processStart
+SplashLogger.shared.initLog()
 var config = SplashConfig.loadOrBootstrap()
 if let r = cli.rateOverride { config.playbackRate = r }
 if let th = cli.themeOverride { config.exitTheme = th }

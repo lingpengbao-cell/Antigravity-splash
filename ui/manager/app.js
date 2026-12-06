@@ -2,7 +2,7 @@
   'use strict';
 
   var SDK = window.McpExtApps;
-  var app = new SDK.App({ name: 'AntigravitySplashManager', version: '3.0.4' }, {});
+  var app = new SDK.App({ name: 'AntigravitySplashManager', version: '3.1.0' }, {});
 
   // State
   var state = {
@@ -202,7 +202,7 @@
   function renderOverview() {
     var ov = state.overview;
     if (!ov) return;
-    document.getElementById('hdr-ver').textContent = 'v' + ((ov.versions && ov.versions.runtime) || '3.0.4');
+    document.getElementById('hdr-ver').textContent = 'v' + ((ov.versions && ov.versions.runtime) || '3.1.0');
 
     var lr = ov.lastRun;
     var sc = ov.shortcuts || {};
@@ -510,6 +510,7 @@
     anims.forEach(function (a) {
       var isAct = a.valid && a.id === active;
       var inPool = pool.indexOf(a.id) >= 0;
+      var isolated = a.quarantine && a.quarantine.quarantined;
       var lintBadge = '';
       if (a.lint && a.lint.status === 'fail') lintBadge = '<span class="badge err">' + tr('未通过检查', 'Lint failed') + '</span>';
       else if (a.lint && a.lint.status === 'pass') lintBadge = '<span class="badge ok">' + tr('检查通过', 'Lint OK') + '</span>';
@@ -524,10 +525,12 @@
         (isAct ? '<span class="badge info">' + tr('当前', 'Active') + '</span>' : '') +
         (a.version ? '<span class="badge subtle">v' + esc(a.version) + '</span>' : '') +
         (Array.isArray(a.modes) ? a.modes.map(function (m) { return '<span class="badge subtle">' + esc(m) + '</span>'; }).join('') : '') +
-        lintBadge + '</div>' +
+        lintBadge + (isolated ? '<span class="badge warn">' + tr('已隔离', 'Quarantined') + '</span>' : '') + '</div>' +
+        (isolated ? '<div class="field-err">' + esc(a.quarantine.lastReason || '') + '</div>' : '') +
         (!a.valid ? '<div class="field-err">' + tr('无效原因：', 'Invalid: ') + esc(a.invalidReason) + '</div>' : '') +
         (sel !== 'fixed' && a.valid ? '<label style="display:flex;align-items:center;gap:6px;font-size:12px"><input type="checkbox" class="pool-chk" data-id="' + esc(a.id) + '" ' + (inPool ? 'checked' : '') + ' /> ' + tr('加入轮换池', 'Include in pool') + '</label>' : '') +
         '<div class="anim-actions">' +
+        (isolated ? '<button class="btn btn-sm act-retry" data-id="' + esc(a.id) + '">' + tr('重置隔离并重试', 'Reset quarantine and retry') + '</button>' : '') +
         '<button class="btn btn-primary btn-sm act-set" data-id="' + esc(a.id) + '"' + (!a.valid || isAct ? ' disabled' : '') + '>' + tr('设为当前', 'Set active') + '</button>' +
         '<button class="btn btn-sm act-preview" data-id="' + esc(a.id) + '"' + (!a.valid ? ' disabled' : '') + '>' + tr('预览', 'Preview') + '</button>' +
         '<button class="btn btn-sm act-params" data-id="' + esc(a.id) + '"' + (!a.valid ? ' disabled' : '') + '>' + tr('参数', 'Params') + '</button>' +
@@ -543,6 +546,23 @@
 
     var root = document.getElementById('tab-content');
     root.innerHTML = html;
+
+    root.querySelectorAll('.act-retry').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        btn.disabled = true;
+        callTool('splash_reset_quarantine', { id: btn.dataset.id }).then(function (result) {
+          if (result.isError) throw new Error(result.content[0].text);
+          return callTool('splash_preview', { animation: btn.dataset.id });
+        }).then(function (result) {
+          if (result.isError) throw new Error(result.content[0].text);
+          showToast(tr('隔离已解除，正在预览', 'Quarantine cleared. Preview started.'));
+          loadCurrentTab();
+        }).catch(function (err) {
+          showToast(err.message || String(err), true);
+          loadCurrentTab();
+        });
+      });
+    });
 
     root.querySelectorAll('[data-sel]').forEach(function (btn) {
       btn.addEventListener('click', function () {
@@ -1071,8 +1091,16 @@
       '<button class="btn btn-sm mt-folder" data-target="logs">' + tr('日志目录', 'Logs folder') + '</button>' +
       '<button class="btn btn-sm mt-folder" data-target="animations">' + tr('用户动画目录', 'Animations folder') + '</button>' +
       '<button class="btn btn-sm mt-folder" data-target="runtime">' + tr('运行时目录', 'Runtime folder') + '</button>' +
+      '</div>' +
+      '<p>' + tr('诊断包包含以下文件（如存在）', 'Diagnostic files, when present') + '</p>' +
+      '<ul class="diagnostic-files">' + [
+        'splash-config.json', 'state.json', 'install-info.json', 'last-run.log', 'mcp.log',
+        'runs.jsonl', '.lint-cache.json', 'diagnostics.json'
+      ].concat(isMac ? ['agent.log'] : []).map(function (name) { return '<li><code>' + name + '</code></li>'; }).join('') + '</ul>' +
+      '<label class="chk-row"><input type="checkbox" id="mt-diag-redact" checked /> ' +
+      tr('脱敏本地用户名路径和转发参数', 'Redact local user paths and forwarded arguments') + '</label>' +
       '<button id="mt-diag" class="btn btn-primary btn-sm">' + tr('导出诊断包 (.zip)', 'Export diagnostics (.zip)') + '</button>' +
-      '</div></div>';
+      '<p id="mt-diag-path" role="status"></p></div>';
 
     html += '<div class="card"><div class="card-title"><span>' + tr('重启插件后台', 'Restart MCP Server') + '</span></div>' +
       '<p style="color:var(--fg-2);font-size:12px">' + tr('升级插件后，请在 Antigravity 的 “MCP Servers” 设置中重启 antigravity-splash_splash 服务以加载新版本。', 'After upgrading, restart antigravity-splash_splash in Antigravity MCP Servers settings.') + '</p></div>';
@@ -1111,10 +1139,15 @@
 
     document.getElementById('mt-diag').addEventListener('click', function (e) {
       e.target.disabled = true;
-      callTool('splash_export_diagnostics', {}).then(function (r) {
-        e.target.disabled = false;
+      var redact = document.getElementById('mt-diag-redact').checked;
+      callTool('splash_export_diagnostics', { redact: redact }).then(function (r) {
+        if (r.isError) throw new Error(r.content[0].text);
+        var status = document.getElementById('mt-diag-path');
+        if (status) status.textContent = r.structuredContent.path;
         showToast(tr('诊断包已导出', 'Diagnostics exported'));
-      }, function (err) { e.target.disabled = false; showToast(String(err), true); });
+      }).catch(function (err) {
+        showToast(err.message || String(err), true);
+      }).finally(function () { e.target.disabled = false; });
     });
 
     var uninstConfirm = false;

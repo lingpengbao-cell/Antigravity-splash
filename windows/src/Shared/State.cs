@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
+using System.Threading;
 using System.Globalization;
 using System.IO;
 using System.Text;
@@ -24,8 +24,47 @@ namespace AntigravitySplashLauncher
         }
     }
 
+    internal sealed class QuarantineEntry
+    {
+        public string Version = "";
+        public string Digest = "";
+        public int ConsecutiveFailures;
+        public bool Quarantined;
+        public string LastReason = "";
+        public string UpdatedAt = "";
+
+        public Dictionary<string, object> ToDict()
+        {
+            return new Dictionary<string, object>
+            {
+                { "version", Version }, { "digest", Digest }, { "consecutiveFailures", ConsecutiveFailures },
+                { "quarantined", Quarantined }, { "lastReason", LastReason }, { "updatedAt", UpdatedAt }
+            };
+        }
+    }
+
     internal sealed class StateData
     {
+        public readonly Dictionary<string, QuarantineEntry> Quarantine = new Dictionary<string, QuarantineEntry>();
+
+        public QuarantineEntry MatchingFailure(AnimationInfo package, string digest)
+        {
+            QuarantineEntry entry;
+            return Quarantine.TryGetValue(package.Id, out entry) && entry.Version == package.Version &&
+                entry.Digest == digest ? entry : null;
+        }
+
+        public void RecordFailure(AnimationInfo package, string digest, string reason)
+        {
+            var previous = MatchingFailure(package, digest);
+            var count = previous == null ? 1 : Math.Min(2, previous.ConsecutiveFailures + 1);
+            Quarantine[package.Id] = new QuarantineEntry
+            {
+                Version = package.Version, Digest = digest, ConsecutiveFailures = count,
+                Quarantined = count >= 2, LastReason = reason, UpdatedAt = DateTime.UtcNow.ToString("o")
+            };
+        }
+
         public int PlayCount;
         public Dictionary<string, int> PlayCountByAnimation = new Dictionary<string, int>();
         public int AnimationCursor;
@@ -59,6 +98,10 @@ namespace AntigravitySplashLauncher
         public string Mode = "";
         public string Theme = "";
         public string WindowMode = "";
+        public int HostLaunchMs = -1;
+        public int WebviewReadyMs = -1;
+        public int FirstFrameMs = -1;
+        public int ClickThroughMs = -1;
         public int AppReadyMs = -1;
         public string ExitReason = "";
         public int DurationMs = 0;
@@ -78,6 +121,8 @@ namespace AntigravitySplashLauncher
                 { "theme", Theme ?? "" },
                 { "windowMode", WindowMode ?? "" },
                 { "appReadyMs", AppReadyMs },
+                { "hostLaunchMs", HostLaunchMs }, { "webviewReadyMs", WebviewReadyMs },
+                { "firstFrameMs", FirstFrameMs }, { "clickThroughMs", ClickThroughMs },
                 { "exitReason", ExitReason ?? "" },
                 { "durationMs", DurationMs },
                 { "avgFrameMs", Math.Round(AvgFrameMs, 2) },
@@ -88,6 +133,8 @@ namespace AntigravitySplashLauncher
 
     internal static class StateStore
     {
+        private const string StateLock = "Local\\AntigravitySplashStateWrite";
+
         public static StateData Load()
         {
             return LoadFromFile(Paths.StatePath);
@@ -106,6 +153,22 @@ namespace AntigravitySplashLauncher
                 var dict = serializer.Deserialize<Dictionary<string, object>>(raw);
                 if (dict == null) return state;
 
+                object records;
+                if (dict.TryGetValue("quarantine", out records) && records is Dictionary<string, object>)
+                {
+                    foreach (var item in (Dictionary<string, object>)records)
+                    {
+                        var entry = item.Value as Dictionary<string, object>;
+                        if (entry == null) continue;
+                        state.Quarantine[item.Key] = new QuarantineEntry
+                        {
+                            Version = ReadString(entry, "version", ""), Digest = ReadString(entry, "digest", ""),
+                            ConsecutiveFailures = ReadInt(entry, "consecutiveFailures", 0),
+                            Quarantined = ReadBool(entry, "quarantined", false),
+                            LastReason = ReadString(entry, "lastReason", ""), UpdatedAt = ReadString(entry, "updatedAt", "")
+                        };
+                    }
+                }
                 state.PlayCount = Math.Max(0, ReadInt(dict, "playCount", 0));
                 state.AnimationCursor = Math.Max(0, ReadInt(dict, "animationCursor", 0));
                 state.LastAnimationId = ReadString(dict, "lastAnimationId", "");
@@ -161,59 +224,62 @@ namespace AntigravitySplashLauncher
             return state;
         }
 
-        public static void Save(StateData state)
+        public static void Update(Action<StateData> change)
         {
-            SaveToFile(Paths.StatePath, state);
+            WithWriteLock(StateLock, () =>
+            {
+                var state = Load();
+                change(state);
+                Save(state);
+                return true;
+            });
         }
 
-        public static void SaveToFile(string path, StateData state)
+        private static void Save(StateData state)
         {
-            if (state == null) return;
-            try
-            {
-                string dir = Path.GetDirectoryName(path);
-                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-                var bounds = state.LastWindowBounds ?? new WindowBounds();
-                var byAnimOut = new Dictionary<string, object>();
-                foreach (var kv in state.PlayCountByAnimation) byAnimOut[kv.Key] = kv.Value;
+            var bounds = state.LastWindowBounds ?? new WindowBounds();
+            var byAnimOut = new Dictionary<string, object>();
+            foreach (var kv in state.PlayCountByAnimation) byAnimOut[kv.Key] = kv.Value;
 
-                var root = new Dictionary<string, object>
-                {
-                    { "playCount", state.PlayCount },
-                    { "playCountByAnimation", byAnimOut },
-                    { "animationCursor", state.AnimationCursor },
-                    { "lastAnimationId", state.LastAnimationId ?? "" },
-                    { "lastWindowBounds", new Dictionary<string, object>
-                        {
-                            { "x", bounds.X },
-                            { "y", bounds.Y },
-                            { "width", bounds.Width },
-                            { "height", bounds.Height },
-                            { "maximized", bounds.Maximized },
-                            { "fullscreen", bounds.Fullscreen },
-                            { "monitorId", bounds.MonitorId ?? "" }
-                        }
-                    },
-                    { "lastResolvedTheme", string.IsNullOrEmpty(state.LastResolvedTheme) ? "light" : state.LastResolvedTheme },
-                    { "appAumid", state.AppAumid ?? "" }
-                };
-
-                var serializer = new JavaScriptSerializer();
-                string json = JsonFormatter.Format(serializer.Serialize(root));
-                WriteAtomic(path, json);
-            }
-            catch (Exception ex)
+            var quarantine = new Dictionary<string, object>();
+            foreach (var entry in state.Quarantine) quarantine[entry.Key] = entry.Value.ToDict();
+            var root = new Dictionary<string, object>
             {
-                Log.Warn("Failed to save state.json: " + ex.Message);
-            }
+                { "quarantine", quarantine },
+                { "playCount", state.PlayCount },
+                { "playCountByAnimation", byAnimOut },
+                { "animationCursor", state.AnimationCursor },
+                { "lastAnimationId", state.LastAnimationId ?? "" },
+                { "lastWindowBounds", new Dictionary<string, object>
+                    {
+                        { "x", bounds.X },
+                        { "y", bounds.Y },
+                        { "width", bounds.Width },
+                        { "height", bounds.Height },
+                        { "maximized", bounds.Maximized },
+                        { "fullscreen", bounds.Fullscreen },
+                        { "monitorId", bounds.MonitorId ?? "" }
+                    }
+                },
+                { "lastResolvedTheme", string.IsNullOrEmpty(state.LastResolvedTheme) ? "light" : state.LastResolvedTheme },
+                { "appAumid", state.AppAumid ?? "" }
+            };
+
+            var serializer = new JavaScriptSerializer();
+            string json = JsonFormatter.Format(serializer.Serialize(root));
+            WriteAtomic(Paths.StatePath, json);
         }
 
         public static void AppendRunRecord(RunRecord rec, int maxRuns = 200)
         {
-            AppendRunRecordToFile(Paths.RunsJsonlPath, rec, maxRuns);
+            WithWriteLock(StateLock, () =>
+            {
+                AppendRunRecordToFile(Paths.RunsJsonlPath, rec, maxRuns);
+                return true;
+            });
         }
 
-        public static void AppendRunRecordToFile(string path, RunRecord rec, int maxRuns = 200)
+        private static void AppendRunRecordToFile(string path, RunRecord rec, int maxRuns = 200)
         {
             if (rec == null) return;
             int cap = Math.Max(20, Math.Min(1000, maxRuns));
@@ -228,9 +294,15 @@ namespace AntigravitySplashLauncher
                 if (File.Exists(path))
                 {
                     string[] existing = File.ReadAllLines(path, Encoding.UTF8);
-                    foreach (var l in existing)
+                    foreach (var existingLine in existing)
                     {
-                        if (!string.IsNullOrWhiteSpace(l)) lines.Add(l);
+                        if (string.IsNullOrWhiteSpace(existingLine)) continue;
+                        try
+                        {
+                            if (serializer.Deserialize<Dictionary<string, object>>(existingLine) != null) lines.Add(existingLine);
+                        }
+                        catch (ArgumentException) { }
+                        catch (InvalidOperationException) { }
                     }
                 }
                 lines.Add(line);
@@ -280,6 +352,10 @@ namespace AntigravitySplashLauncher
                             Mode = ReadString(d, "mode", ""),
                             Theme = ReadString(d, "theme", ""),
                             WindowMode = ReadString(d, "windowMode", ""),
+                            HostLaunchMs = ReadInt(d, "hostLaunchMs", -1),
+                            WebviewReadyMs = ReadInt(d, "webviewReadyMs", -1),
+                            FirstFrameMs = ReadInt(d, "firstFrameMs", -1),
+                            ClickThroughMs = ReadInt(d, "clickThroughMs", -1),
                             AppReadyMs = ReadInt(d, "appReadyMs", -1),
                             ExitReason = ReadString(d, "exitReason", ""),
                             DurationMs = ReadInt(d, "durationMs", 0),
@@ -301,33 +377,44 @@ namespace AntigravitySplashLauncher
             return result;
         }
 
-        public static void WriteAtomic(string targetPath, string content)
+        public static T WithWriteLock<T>(string name, Func<T> action)
+        {
+            using (var mutex = new Mutex(false, name))
+            {
+                bool acquired;
+                try { acquired = mutex.WaitOne(3000); }
+                catch (AbandonedMutexException) { acquired = true; }
+                if (!acquired) throw new TimeoutException("Timed out acquiring the write lock.");
+                try { return action(); }
+                finally { mutex.ReleaseMutex(); }
+            }
+        }
+
+        public static void WriteAtomic(string targetPath, string content, Action beforeReplace = null)
+        {
+            WriteAtomicBytes(targetPath, new UTF8Encoding(false).GetBytes(content), beforeReplace);
+        }
+
+        public static void WriteAtomicBytes(string targetPath, byte[] bytes, Action beforeReplace = null)
         {
             string dir = Path.GetDirectoryName(targetPath);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            string tmpPath = targetPath + ".tmp." + Process.GetCurrentProcess().Id + "." + Guid.NewGuid().ToString("N").Substring(0, 6);
-            File.WriteAllText(tmpPath, content, new UTF8Encoding(false));
+            string temporary = targetPath + ".tmp." + Guid.NewGuid().ToString("N");
             try
             {
-                if (File.Exists(targetPath))
+                using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
-                    File.Replace(tmpPath, targetPath, null, true);
+                    stream.Write(bytes, 0, bytes.Length);
+                    stream.Flush(true);
                 }
-                else
-                {
-                    File.Move(tmpPath, targetPath);
-                }
+                if (beforeReplace != null) beforeReplace();
+                if (File.Exists(targetPath)) File.Replace(temporary, targetPath, null);
+                else File.Move(temporary, targetPath);
             }
-            catch
+            finally
             {
-                try
-                {
-                    File.Copy(tmpPath, targetPath, true);
-                }
-                finally
-                {
-                    try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
-                }
+                try { File.Delete(temporary); } catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
             }
         }
 

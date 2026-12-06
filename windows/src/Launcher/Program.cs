@@ -32,34 +32,34 @@ namespace AntigravitySplashLauncher
         private static int Main(string[] args)
         {
             var runClock = Stopwatch.StartNew();
-            EnableDpiAwareness();
-            Log.Init();
-
             CliOptions cli = ParseArgs(args);
-            SplashConfig config = SplashConfig.LoadOrBootstrap();
-            StateData state = StateStore.Load();
-
-            ApplyCliOverrides(config, cli);
-
-            string targetExe = Paths.ResolveAntigravityExe(config.App.WindowsExePath);
             bool isNonLaunch = cli.PreviewMode || cli.DevMode;
-            bool alreadyRunning = !isNonLaunch && AppWindowLocator.IsAntigravityRunning(targetExe);
+            string targetExe = Paths.ResolveAntigravityExe(SplashConfig.ReadHostPath());
+            DateTime launchRequestedAt = DateTime.UtcNow;
+            int hostLaunchMs = -1;
+            string launchError;
+            if (!isNonLaunch && !LaunchAntigravity(targetExe, cli.ForwardArgs, out launchError))
+            {
+                Log.Init();
+                Log.Error("Could not start Antigravity at '" + targetExe + "': " + launchError);
+                return 1;
+            }
+            if (!isNonLaunch) hostLaunchMs = (int)runClock.ElapsedMilliseconds;
+
+            Log.Init();
+            SplashConfig config = SplashConfig.LoadOrBootstrap();
+            ApplyCliOverrides(config, cli);
+            bool alreadyRunning = !isNonLaunch && config.ColdStartOnly &&
+                                  AppWindowLocator.IsAntigravityRunning(targetExe, launchRequestedAt);
             bool shouldPlaySplash = isNonLaunch || cli.ForceSplash ||
                                     (config.Enabled && (!config.ColdStartOnly || !alreadyRunning));
-
-            Log.Info(string.Format(
-                "Startup: preview={0} dev={1} force={2} enabled={3} coldStartOnly={4} alreadyRunning={5} shouldPlay={6} exe='{7}'",
-                cli.PreviewMode, cli.DevMode, cli.ForceSplash, config.Enabled, config.ColdStartOnly, alreadyRunning, shouldPlaySplash, targetExe));
-
-            if (!isNonLaunch)
-            {
-                LaunchAntigravity(targetExe, cli.ForwardArgs);
-            }
 
             if (!shouldPlaySplash)
             {
                 return 0;
             }
+
+            EnableDpiAwareness();
 
             // Prevent duplicate splash playback on rapid double-click (A5)
             bool mutexCreated;
@@ -71,14 +71,13 @@ namespace AntigravitySplashLauncher
                     return 0;
                 }
 
+                StateData state = StateStore.Load();
                 // Scan and select animation
                 var catalog = AnimationCatalog.ScanAll();
                 bool cursorMutated;
                 AnimationInfo selected = AnimationCatalog.SelectAnimation(
                     catalog, config, state, cli.AnimationOverride, isNonLaunch, out cursorMutated);
-                AnimationInfo fallbackAnim = catalog.Find(a => a.Valid && a.Id == "gemini-hello")
-                    ?? catalog.Find(a => a.Valid && a.Id == "pulse-dots")
-                    ?? selected;
+                AnimationInfo fallbackAnim = AnimationCatalog.OfflineFallback(catalog) ?? selected;
 
                 if (selected == null)
                 {
@@ -88,12 +87,38 @@ namespace AntigravitySplashLauncher
 
                 if (cursorMutated)
                 {
-                    StateStore.Save(state);
+                    try { StateStore.Update(latest => latest.AnimationCursor++); }
+                    catch (Exception ex) { Log.Warn("Could not advance animation cursor: " + ex.Message); }
+                }
+
+                string selectedDigest = isNonLaunch ? "" : selected.Fingerprint();
+                var failure = state.MatchingFailure(selected, selectedDigest);
+                QuarantineEntry previous;
+                if (!isNonLaunch && failure == null && state.Quarantine.TryGetValue(selected.Id, out previous))
+                {
+                    string id = selected.Id;
+                    try
+                    {
+                        StateStore.Update(latest =>
+                        {
+                            QuarantineEntry current;
+                            if (latest.Quarantine.TryGetValue(id, out current) && current.Version == previous.Version &&
+                                current.Digest == previous.Digest) latest.Quarantine.Remove(id);
+                        });
+                    }
+                    catch (Exception ex) { Log.Warn("Could not clear stale quarantine: " + ex.Message); }
+                }
+                bool quarantined = !isNonLaunch && failure != null && failure.Quarantined &&
+                                   fallbackAnim.Id != selected.Id;
+                if (quarantined)
+                {
+                    selected = fallbackAnim;
+                    selectedDigest = selected.Fingerprint();
                 }
 
                 bool reducedMotion = ThemeProbe.DetectReducedMotion();
                 string resolvedTheme = ThemeProbe.ResolveExitTheme(config.Theme.ExitTheme);
-                string resolvedPlayMode = ResolvePlayMode(config, state, selected.Id, reducedMotion, cli.ModeOverride);
+                string resolvedPlayMode = quarantined ? "compact" : ResolvePlayMode(config, state, selected.Id, reducedMotion, cli.ModeOverride);
                 InitialWindowPlacement placement = AppWindowLocator.ResolveInitialPlacement(config, state, cli.PreviewMode, targetExe);
 
                 Log.Info(string.Format(
@@ -116,8 +141,11 @@ namespace AntigravitySplashLauncher
                 Application.SetCompatibleTextRenderingDefault(false);
                 using (var form = new SplashForm(
                     configJson, inlineFallbackHtml, config, placement, targetExe,
-                    cli.PreviewMode, cli.DevMode, cli.ForceInlineFallback, cli.SimulateReadyMs, runClock))
+                    cli.PreviewMode, cli.DevMode, cli.ForceInlineFallback, cli.SimulateReadyMs, runClock, selected.Id, fallbackAnim.Id))
                 {
+                    form.RunResult.AnimationId = selected.Id;
+                    form.RunResult.Fallback = quarantined;
+                    if (quarantined) form.RunResult.FallbackReason = "quarantined";
                     Application.Run(form);
                     result = form.RunResult;
                 }
@@ -125,7 +153,7 @@ namespace AntigravitySplashLauncher
                 if (result != null && !cli.DevMode)
                 {
                     if (string.IsNullOrEmpty(result.AnimationId)) result.AnimationId = selected.Id;
-                    PersistRunOutcome(cli, config, state, resolvedPlayMode, resolvedTheme, result);
+                    PersistRunOutcome(cli, config, resolvedPlayMode, resolvedTheme, result, hostLaunchMs, selected, selectedDigest);
                 }
             }
 
@@ -175,13 +203,8 @@ namespace AntigravitySplashLauncher
                 string cssPath = Path.Combine(Paths.RuntimeAssetsDir, "runtime.css");
                 string libPath = Path.Combine(Paths.RuntimeAssetsDir, "lib.js");
                 string rtPath = Path.Combine(Paths.RuntimeAssetsDir, "runtime.js");
-                string inlineId = "pulse-dots";
-                string animPath = Path.Combine(Paths.BuiltInAnimationsDir, "pulse-dots", "animation.js");
-                if (!File.Exists(animPath))
-                {
-                    inlineId = "gemini-hello";
-                    animPath = Path.Combine(Paths.BuiltInAnimationsDir, "gemini-hello", "animation.js");
-                }
+                string inlineId = AnimationCatalog.OfflineId;
+                string animPath = Path.Combine(Paths.BuiltInAnimationsDir, inlineId, "animation.js");
 
                 if (File.Exists(cssPath) && File.Exists(libPath) && File.Exists(rtPath) && File.Exists(animPath))
                 {
@@ -194,7 +217,9 @@ namespace AntigravitySplashLauncher
                     inlineSpec["baseUrl"] = "";
                     cfgObj["resolvedAnimation"] = inlineSpec;
                     cfgObj["fallbackAnimation"] = inlineSpec;
-                    string inlineCfg = ser.Serialize(cfgObj).Replace("</", "<\\/");
+                    cfgObj["resolvedPlayMode"] = "compact";
+                    string inlineCfg = ser.Serialize(cfgObj).Replace("</", "<\\/")
+                        .Replace("\u2028", "\\u2028").Replace("\u2029", "\\u2029");
 
                     string css = File.ReadAllText(cssPath, Encoding.UTF8);
                     string libJs = File.ReadAllText(libPath, Encoding.UTF8).Replace("</script", "<\\/script");
@@ -206,7 +231,7 @@ namespace AntigravitySplashLauncher
                     sb.AppendLine("<style>").AppendLine(css).AppendLine("</style>");
                     sb.AppendLine("<script>window.__AG_SPLASH_CONFIG__ = " + inlineCfg + ";</script>");
                     sb.AppendLine("</head><body>");
-                    sb.AppendLine("<div id=\"ag-splash-overlay\"><div id=\"ag-anim-root\"></div><canvas id=\"ag-splash-canvas\"></canvas><div class=\"ag-skip-hint\">点击、Esc 或空格跳过</div></div>");
+                    sb.AppendLine("<div id=\"ag-splash-overlay\"><div id=\"ag-anim-root\"></div><canvas id=\"ag-splash-canvas\"></canvas><button class=\"ag-skip-hint\" type=\"button\" aria-label=\"跳过开机动画 / Skip splash screen\">跳过</button></div>");
                     sb.AppendLine("<div id=\"ag-debug-overlay\"></div>");
                     sb.AppendLine("<script>").AppendLine(libJs).AppendLine("</script>");
                     sb.AppendLine("<script>").AppendLine(rtJs).AppendLine("</script>");
@@ -332,55 +357,47 @@ namespace AntigravitySplashLauncher
         private static void PersistRunOutcome(
             CliOptions cli,
             SplashConfig config,
-            StateData state,
             string resolvedPlayMode,
             string resolvedTheme,
-            SplashRunResult result)
+            SplashRunResult result,
+            int hostLaunchMs,
+            AnimationInfo selected,
+            string selectedDigest)
         {
             try
             {
-                bool stateDirty = false;
                 string actualAnimId = string.IsNullOrEmpty(result.AnimationId) ? "gemini-hello" : result.AnimationId;
-
-                if (!cli.PreviewMode && result.ShouldIncrementPlayCount)
+                if (cli.PreviewMode || cli.DevMode) return;
+                try
                 {
-                    state.IncrementAnimationPlayCount(actualAnimId);
-                    state.LastAnimationId = actualAnimId;
-                    stateDirty = true;
-                }
-
-                if (!string.IsNullOrEmpty(resolvedTheme) && state.LastResolvedTheme != resolvedTheme)
-                {
-                    state.LastResolvedTheme = resolvedTheme;
-                    stateDirty = true;
-                }
-
-                if (result.DetectedAppWindow != null)
-                {
-                    var w = result.DetectedAppWindow;
-                    state.LastWindowBounds = new WindowBounds
+                    StateStore.Update(state =>
                     {
-                        X = w.Bounds.Left,
-                        Y = w.Bounds.Top,
-                        Width = w.Bounds.Width,
-                        Height = w.Bounds.Height,
-                        Maximized = w.IsMaximized,
-                        Fullscreen = w.IsFullScreen,
-                        MonitorId = w.MonitorId ?? ""
-                    };
-                    stateDirty = true;
+                        if (!string.IsNullOrEmpty(result.FailedPackageReason))
+                            state.RecordFailure(selected, selectedDigest, result.FailedPackageReason);
+                        else if (result.FirstFrameMs >= 0 && result.ExitReason == "completed" && actualAnimId == selected.Id &&
+                                 state.MatchingFailure(selected, selectedDigest) != null)
+                            state.Quarantine.Remove(selected.Id);
+                        if (result.ShouldIncrementPlayCount)
+                        {
+                            state.IncrementAnimationPlayCount(actualAnimId);
+                            state.LastAnimationId = actualAnimId;
+                        }
+                        state.LastResolvedTheme = resolvedTheme;
+                        if (result.DetectedAppWindow != null)
+                        {
+                            var w = result.DetectedAppWindow;
+                            state.LastWindowBounds = new WindowBounds
+                            {
+                                X = w.Bounds.Left, Y = w.Bounds.Top,
+                                Width = w.Bounds.Width, Height = w.Bounds.Height,
+                                Maximized = w.IsMaximized, Fullscreen = w.IsFullScreen,
+                                MonitorId = w.MonitorId ?? ""
+                            };
+                        }
+                        if (!string.IsNullOrEmpty(result.DetectedAppAumid)) state.AppAumid = result.DetectedAppAumid;
+                    });
                 }
-
-                if (!string.IsNullOrEmpty(result.DetectedAppAumid) && state.AppAumid != result.DetectedAppAumid)
-                {
-                    state.AppAumid = result.DetectedAppAumid;
-                    stateDirty = true;
-                }
-
-                if (stateDirty)
-                {
-                    StateStore.Save(state);
-                }
+                catch (Exception ex) { Log.Warn("Could not persist splash state: " + ex.Message); }
 
                 // SPEC §4.4: preview and dev runs are NOT written to runs.jsonl
                 if (!cli.PreviewMode && !cli.DevMode)
@@ -392,9 +409,13 @@ namespace AntigravitySplashLauncher
                         AnimationId = actualAnimId,
                         Fallback = result.Fallback,
                         FallbackReason = result.FallbackReason ?? "",
-                        Mode = resolvedPlayMode,
+                        Mode = string.IsNullOrEmpty(result.Mode) ? resolvedPlayMode : result.Mode,
                         Theme = resolvedTheme,
                         WindowMode = config.Window.Mode,
+                        HostLaunchMs = hostLaunchMs,
+                        WebviewReadyMs = result.WebviewReadyMs,
+                        FirstFrameMs = result.FirstFrameMs,
+                        ClickThroughMs = result.ClickThroughMs,
                         AppReadyMs = result.AppReadyMs,
                         ExitReason = result.ExitReason,
                         DurationMs = result.DurationMs,
@@ -424,34 +445,28 @@ namespace AntigravitySplashLauncher
             }
         }
 
-        private static void LaunchAntigravity(string exePath, List<string> args)
+        private static bool LaunchAntigravity(string exePath, List<string> args, out string failure)
         {
-            if (string.IsNullOrEmpty(exePath) || !File.Exists(exePath))
-            {
-                Log.Error("Antigravity executable not found: " + exePath);
-                return;
-            }
-
             try
             {
-                string quoted = QuoteArgs(args);
-                Log.Info("Launching Antigravity: '" + exePath + "' args=" + quoted);
-                var psi = new ProcessStartInfo
+                using (var process = Process.Start(new ProcessStartInfo
                 {
                     FileName = exePath,
-                    Arguments = quoted,
+                    Arguments = QuoteArgs(args),
                     WorkingDirectory = Path.GetDirectoryName(exePath) ?? "",
                     UseShellExecute = false
-                };
-                var proc = Process.Start(psi);
-                if (proc != null)
+                }))
                 {
-                    try { NativeMethods.AllowSetForegroundWindow(proc.Id); } catch { }
+                    if (process == null) throw new InvalidOperationException("No host process was created.");
+                    try { NativeMethods.AllowSetForegroundWindow(process.Id); } catch { }
                 }
+                failure = "";
+                return true;
             }
             catch (Exception ex)
             {
-                Log.Error("LaunchAntigravity exception: " + ex.Message);
+                failure = ex.Message;
+                return false;
             }
         }
 

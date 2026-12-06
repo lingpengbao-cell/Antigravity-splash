@@ -127,7 +127,8 @@
 | `themes` | 否 | `["light","dark"]` | 仅供展示；无论怎么声明，深浅两种主题都必须正确退场 |
 | `exit.fadeStartAt` | 否 | `0` – `0.95`，默认 `0.64` | `exitP` 达到该值时，窗口开始向桌面/应用淡出 |
 | `preload.timeoutMs` | 否 | `100` – `2000`，默认 `800` | `preload` 超时上限（毫秒），超时触发兜底 |
-| `ui.showSkipHint` | 否 | 布尔，默认 `true` | 是否显示底部跳过提示文字 |
+| `ui.showSkipHint` | 否 | 布尔，默认 `true` | `anywhere` 模式是否显示底部跳过按钮 |
+| `ui.skipBehavior` | 否 | `anywhere` 或 `buttonOnly`，默认 `anywhere` | 首帧后允许整窗点击或只允许按钮点击。Esc 两种模式均可跳过 |
 
 ### 3.2 `timings` 与 `params` 的 Schema 子集
 
@@ -182,7 +183,7 @@
 |---|---|
 | `ctx.canvas` / `ctx.g` | 主画布与 2D 上下文。`ctx.g` 已按 DPR 缩放，**绘制一律使用 CSS 像素坐标**；每帧调用 `render` 前运行时会自动清空主画布 |
 | `ctx.root` | 动画专属 DOM 容器（铺满窗口，位于主画布下方 `z-index: 2`，主画布为 `3`，跳过提示为 `4`），可放 SVG、HTML 或自定义 WebGL 画布 |
-| `ctx.size` | `{ width, height, dpr }`，实时更新（DPR 上限为 `2`） |
+| `ctx.size` | 只读 `{ width, height, dpr, safeArea }`，实时更新。宽、高和安全区内边距使用 CSS 逻辑像素。DPR 受屏幕倍率及 Canvas 像素预算约束。全屏 macOS 窗口可通过 `safeArea.top` 获取刘海安全区高度 |
 | `ctx.config` | `{ mode, theme, bloomColor: { r, g, b, hex }, reducedMotion, params, timings, playbackRate }`（时间已换算倍速，切勿再乘 `playbackRate`） |
 | `ctx.locale` / `ctx.t(map)` | 当前语言（如 `zh-CN` / `en`）及多语言取值函数 |
 | `ctx.assets` | 本地资源加载器（见 4.4） |

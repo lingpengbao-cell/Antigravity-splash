@@ -79,41 +79,162 @@ func buildOverview() -> [String: Any] {
     ]
 }
 
-func handleToolsList() -> [String: Any] {
-    let entryMeta: [String: Any] = [
-        "ui": ["resourceUri": managerUiUri],
-        "com.google.antigravity/ui": [
-            "entrypoints": [
-                ["type": "aux_pane", "title": "开机动画"],
-                ["type": "global", "title": "开机动画"]
-            ]
-        ]
-    ]
-    let bothMeta: [String: Any] = ["ui": ["visibility": ["model", "app"]]]
-    func mk(_ n: String, _ t: String, _ d: String, _ m: [String: Any]) -> [String: Any] {
-        return ["name": n, "title": t, "description": d, "inputSchema": ["type": "object", "properties": [:]], "_meta": m]
+private let toolContract: [String: Any] = {
+    let bundled = SplashPaths.resourceDir.appendingPathComponent("mcp-contract.json")
+    let source = SplashPaths.resourceDir.appendingPathComponent("tools/mcp-contract.json")
+    let path = FileManager.default.fileExists(atPath: bundled.path) ? bundled : source
+    do {
+        let data = try Data(contentsOf: path)
+        guard let contract = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              contract["version"] as? Int == 1 else { throw CocoaError(.fileReadCorruptFile) }
+        return contract
+    } catch {
+        SplashLogger.shared.error("Could not load MCP contract: \(error.localizedDescription)")
+        return [:]
     }
-    return ["tools": [
-        mk("open_splash_manager", "开机动画", "打开开机动画管理面板", entryMeta),
-        mk("splash_get_overview", "获取概览", "获取总开关、版本、当前动画和状态", bothMeta),
-        mk("splash_get_stats", "获取冷启动统计", "获取冷启动历史记录、汇总和建议", bothMeta),
-        mk("splash_get_config", "获取配置", "获取生效配置、用户配置、默认配置和结构描述", bothMeta),
-        mk("splash_update_config", "更新配置", "校验并原子更新配置", bothMeta),
-        mk("splash_reset_config", "重置配置", "重置指定配置节或全部配置", bothMeta),
-        mk("splash_list_animations", "列出动画库", "扫描内置与用户动画", bothMeta),
-        mk("splash_set_animation", "切换动画", "修改选择方式、当前动画和候选池", bothMeta),
-        mk("splash_set_animation_overrides", "修改动画参数", "修改指定动画的参数或时长", bothMeta),
-        mk("splash_preview", "预览动画", "在后台启动启动器预览动画", bothMeta),
-        mk("splash_repair_shortcuts", "修复快捷方式", "macOS 不适用，返回 .app 安装状态", bothMeta),
-        mk("splash_open_folder", "打开目录", "在 Finder 中打开目录", bothMeta),
-        mk("splash_export_diagnostics", "导出诊断包", "导出配置、状态、日志和系统信息 zip", bothMeta),
-        mk("splash_uninstall", "一键卸载", "安全卸载开机动画启动器、后台监听代理与插件（需 confirm=true）", bothMeta)
-    ]]
+}()
+private let tools = toolContract["tools"] as? [[String: Any]] ?? []
+
+func toolFailure(_ code: String, _ message: String, path: String = "") -> [String: Any] {
+    toolResult(message, ["ok": false, "errors": [["code": code, "path": path, "message": message]]], isError: true)
+}
+
+private enum ChildFailure: Error {
+    case timeout
+    case exit(Int32)
+}
+
+@discardableResult
+private func runChild(_ path: String, _ args: [String], allowFailure: Bool = false) throws -> Int32 {
+    let task = Process()
+    let exited = DispatchSemaphore(value: 0)
+    task.executableURL = URL(fileURLWithPath: path)
+    task.arguments = args
+    task.standardOutput = FileHandle.nullDevice
+    task.standardError = FileHandle.nullDevice
+    task.terminationHandler = { _ in exited.signal() }
+    try task.run()
+    if exited.wait(timeout: .now() + 15) == .timedOut {
+        if task.isRunning { kill(task.processIdentifier, SIGKILL) }
+        _ = exited.wait(timeout: .now() + 0.2)
+        throw ChildFailure.timeout
+    }
+    let code = task.terminationStatus
+    if code != 0 && !allowFailure { throw ChildFailure.exit(code) }
+    return code
+}
+
+private func childFailure(_ error: Error) -> [String: Any] {
+    switch error {
+    case ChildFailure.timeout: return toolFailure("PROCESS_TIMEOUT", "子进程运行超过 15 秒，已终止。")
+    case ChildFailure.exit(let code): return toolFailure("PROCESS_FAILED", "子进程退出码为 \(code)。")
+    default: return toolFailure("IO_ERROR", error.localizedDescription)
+    }
+}
+
+private enum NSRunningApplicationPath {
+    static func isLauncher(_ pid: pid_t) -> Bool {
+        var path = [CChar](repeating: 0, count: 4096)
+        guard proc_pidpath(pid, &path, UInt32(path.count)) > 0 else { return false }
+        return URL(fileURLWithPath: String(cString: path)).lastPathComponent == "AntigravitySplash"
+    }
+}
+
+private var previewChild: Process?
+private func preview(_ args: [String: Any]) -> [String: Any] {
+    do {
+        return try withFileLock(SplashPaths.dataDir.appendingPathComponent(".preview-request.lock")) {
+            if previewChild?.isRunning == true {
+                return toolFailure("PREVIEW_BUSY", "当前有动画正在播放。")
+            }
+            let reservation = SplashPaths.dataDir.appendingPathComponent(".preview.pid")
+            if let contents = try? String(contentsOf: reservation), let pid = Int32(contents), pid > 1,
+               NSRunningApplicationPath.isLauncher(pid) {
+                return toolFailure("PREVIEW_BUSY", "当前有动画正在播放。")
+            }
+            let fd = open(SplashPaths.splashLockURL.path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            guard fd >= 0 else { return toolFailure("IO_ERROR", "无法打开预览锁。") }
+            defer { close(fd) }
+            guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { return toolFailure("PREVIEW_BUSY", "当前有动画正在播放。") }
+            flock(fd, LOCK_UN)
+
+            var cli = ["--preview"]
+            for key in ["animation", "mode", "theme", "window"] {
+                if let value = args[key] as? String, !value.isEmpty { cli += ["--" + key, value] }
+            }
+            if let value = args["simulateReadyMs"] as? Int { cli += ["--simulate-ready-ms", String(value)] }
+            if let value = args["rate"] as? Double { cli += ["--rate", String(value)] }
+            if args["debug"] as? Bool == true { cli.append("--debug") }
+            let task = Process()
+            task.executableURL = SplashPaths.launcherExeURL
+            task.arguments = cli
+            task.standardOutput = FileHandle.nullDevice
+            task.standardError = FileHandle.nullDevice
+            do { try task.run() }
+            catch { return toolFailure("PREVIEW_START_FAILED", error.localizedDescription) }
+            previewChild = task
+            do { try writeFileAtomically(content: String(task.processIdentifier), to: reservation) }
+            catch { SplashLogger.shared.warn("Could not persist preview reservation: \(error.localizedDescription)") }
+            return toolResult("已启动开机动画预览。", ["ok": true, "args": cli])
+        }
+    } catch {
+        return toolFailure((error as? FileLockError)?.rawValue ?? "IO_ERROR", error.localizedDescription)
+    }
+}
+
+private func exportDiagnostics(redact: Bool) -> [String: Any] {
+    let fm = FileManager.default
+    let id = UUID().uuidString
+    let stage = SplashPaths.diagnosticsDir.appendingPathComponent(".staging-" + id, isDirectory: true)
+    let temporary = SplashPaths.diagnosticsDir.appendingPathComponent(".diag-" + id + ".zip")
+    let output = SplashPaths.diagnosticsDir.appendingPathComponent("diag-" + id + ".zip")
+    defer { try? fm.removeItem(at: stage); try? fm.removeItem(at: temporary) }
+    do {
+        try fm.createDirectory(at: stage, withIntermediateDirectories: true)
+        let candidates = [SplashPaths.userConfigURL, SplashPaths.stateURL, SplashPaths.installInfoURL,
+                          SplashPaths.lastRunLogURL, SplashPaths.mcpLogURL, SplashPaths.agentLogURL,
+                          SplashPaths.runsJsonlURL, SplashPaths.lintCacheURL]
+        var files = ["diagnostics.json"]
+        for file in candidates where fm.fileExists(atPath: file.path) {
+            var text = try String(contentsOf: file, encoding: .utf8)
+            if redact { text = redactDiagnosticText(text) }
+            try text.write(to: stage.appendingPathComponent(file.lastPathComponent), atomically: false, encoding: .utf8)
+            files.append(file.lastPathComponent)
+        }
+        let info: [String: Any] = ["platform": "macos", "version": SplashPaths.appVersion,
+                                   "osVersion": ProcessInfo.processInfo.operatingSystemVersionString,
+                                   "files": files, "redacted": redact]
+        try JSONSerialization.data(withJSONObject: info, options: [.prettyPrinted]).write(to: stage.appendingPathComponent("diagnostics.json"))
+        try runChild("/usr/bin/zip", ["-j", temporary.path] + files.map { stage.appendingPathComponent($0).path })
+        try fm.moveItem(at: temporary, to: output)
+        return toolResult("已导出诊断包。", ["ok": true, "path": output.path, "files": files, "redacted": redact])
+    } catch { return childFailure(error) }
+}
+
+private func redactDiagnosticText(_ text: String) -> String {
+    text.replacingOccurrences(of: NSHomeDirectory(), with: "~")
+        .replacingOccurrences(of: "/Users/[^/\\s\"']+", with: "/Users/<redacted>", options: .regularExpression)
+        .replacingOccurrences(of: "(?m)( args=)[^\\r\\n]*", with: "$1<redacted>", options: .regularExpression)
 }
 
 func handleToolCall(_ params: [String: Any]) -> [String: Any] {
     let name = (params["name"] as? String) ?? ""
-    let args = (params["arguments"] as? [String: Any]) ?? [:]
+    guard let tool = tools.first(where: { $0["name"] as? String == name }),
+          let schema = tool["inputSchema"] as? [String: Any] else {
+        return toolFailure("UNKNOWN_TOOL", "未知工具。")
+    }
+    let args: [String: Any]
+    if let input = params["arguments"] {
+        guard let object = input as? [String: Any] else { return toolFailure("INVALID_ARGUMENTS", "arguments 必须是对象。") }
+        args = object
+    } else { args = [:] }
+    for key in schema["required"] as? [String] ?? [] where args[key] == nil {
+        if name == "splash_reset_config" { return toolFailure("INVALID_SECTION", "请明确指定配置节或 all。", path: key) }
+        if name == "splash_uninstall" { return toolFailure("CONFIRMATION_REQUIRED", "卸载需要二次确认。", path: key) }
+        return toolFailure("INVALID_ARGUMENTS", "缺少必填参数。", path: key)
+    }
+    let errors = SchemaValidator.validate(schema: schema, value: args)
+    if let error = errors.first { return toolFailure("INVALID_ARGUMENTS", error.message, path: error.path) }
     switch name {
     case "open_splash_manager":
         let tab = (args["tab"] as? String) ?? "overview"
@@ -121,34 +242,16 @@ func handleToolCall(_ params: [String: Any]) -> [String: Any] {
     case "splash_get_overview":
         return toolResult("已获取开机动画概览。", buildOverview())
     case "splash_get_stats":
-        let limit = (args["limit"] as? NSNumber)?.intValue ?? 200
-        let runs = StateStore.readRunRecords(limit: limit)
-        let ready = runs.map { $0.appReadyMs }.filter { $0 >= 0 }.sorted()
-        let avgR = ready.isEmpty ? 0.0 : Double(ready.reduce(0, +)) / Double(ready.count)
-        let medR = ready.isEmpty ? 0.0 : Double(ready[ready.count / 2])
-        let p95R = ready.isEmpty ? 0.0 : Double(ready[min(ready.count - 1, Int(Double(ready.count - 1) * 0.95))])
-        let avgD = runs.isEmpty ? 0.0 : Double(runs.map { $0.durationMs }.reduce(0, +)) / Double(runs.count)
-        let skips = runs.filter { $0.exitReason == "skipped" }.count
-        let timeouts = runs.filter { $0.exitReason == "app-timeout" }.count
-        let fallbacks = runs.filter { $0.fallback }.count
-        var byReason: [String: Int] = [:]
-        for r in runs { byReason[r.exitReason, default: 0] += 1 }
-        return toolResult("共 \(runs.count) 条冷启动记录。", [
-            "count": runs.count,
-            "runs": runs.map { $0.toDict() },
-            "summary": [
-                "appReadyMs": ["avg": avgR, "median": medR, "p95": p95R, "max": ready.last ?? 0],
-                "avgDurationMs": avgD,
-                "skipRate": runs.isEmpty ? 0.0 : Double(skips) / Double(runs.count),
-                "skipCount": skips, "timeoutCount": timeouts, "fallbackCount": fallbacks,
-                "byExitReason": byReason
-            ],
-            "recommendations": []
-        ])
+        let limit = args["limit"] as? Int ?? 200
+        let filter = args["animationId"] as? String ?? ""
+        return toolResult("已读取冷启动统计。", StatsAnalyzer.analyze(StateStore.readRunRecords(limit: limit), filter: filter))
     case "splash_get_config":
         var data: [String: Any] = [
             "effective": SplashConfig.loadOrBootstrap().toDict(),
-            "defaults": SplashConfig().toDict(),
+            "defaults": SplashConfig.defaults(),
+            "user": ((try? Data(contentsOf: SplashPaths.userConfigURL)).flatMap {
+                try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
+            }) ?? [:],
             "system": buildSystemInfo()
         ]
         if (args["includeSchema"] as? Bool) == true, let s = SplashConfig.loadSchema() { data["schema"] = s }
@@ -157,11 +260,12 @@ func handleToolCall(_ params: [String: Any]) -> [String: Any] {
         let patch = (args["patch"] as? [String: Any]) ?? [:]
         let dry = (args["dryRun"] as? Bool) ?? false
         let res = SplashConfig.updateWithPatch(patch, dryRun: dry)
-        return toolResult(res.ok ? "配置已保存。" : "配置校验失败。", ["ok": res.ok, "config": res.config, "errors": res.errors, "warnings": []], isError: !res.ok)
+        return toolResult(res.ok ? (dry ? "配置校验通过（dryRun，未写入）。" : "配置已保存。") : "配置校验失败。", ["ok": res.ok, "config": res.config, "errors": res.errors, "warnings": []], isError: !res.ok)
     case "splash_reset_config":
-        let def = SplashConfig().toDict()
-        try? SplashConfig.saveDict(def, to: SplashPaths.userConfigURL)
-        return toolResult("已恢复默认配置。", ["ok": true, "config": def])
+        let section = args["section"] as? String ?? ""
+        let res = SplashConfig.resetSection(section)
+        return toolResult(res.ok ? "已恢复默认配置。" : "重置配置失败。",
+                          ["ok": res.ok, "section": section, "config": res.config, "errors": res.errors], isError: !res.ok)
     case "splash_list_animations":
         let cfg = SplashConfig.loadOrBootstrap()
         let st = StateStore.load()
@@ -174,12 +278,17 @@ func handleToolCall(_ params: [String: Any]) -> [String: Any] {
                 "overrides": cfg.animOverrides[a.id] ?? ["timings": [:], "params": [:]],
                 "playCount": st.animationPlayCount(a.id)
             ]
+            if a.valid, st.quarantine[a.id]?.quarantined == true,
+               let entry = st.matchingFailure(a, digest: a.fingerprint()) {
+                d["quarantine"] = ["quarantined": true, "lastReason": entry.lastReason,
+                                   "consecutiveFailures": entry.consecutiveFailures, "version": entry.version]
+            }
             if thumbs { d["thumbnail"] = AnimationCatalog.readThumbnailDataUri(a) }
             return d
         }
         return toolResult("共 \(anims.count) 个动画包。", [
             "animations": anims, "selection": cfg.animSelection, "active": cfg.animActive,
-            "pool": cfg.animPool, "orphanOverrides": []
+            "pool": cfg.animPool, "orphanOverrides": cfg.animOverrides.keys.filter { id in !anims.contains { $0["id"] as? String == id } }.sorted()
         ])
     case "splash_set_animation":
         var ap: [String: Any] = [:]
@@ -187,50 +296,57 @@ func handleToolCall(_ params: [String: Any]) -> [String: Any] {
         if let v = args["active"] { ap["active"] = v }
         if let v = args["pool"] { ap["pool"] = v }
         let res = SplashConfig.updateWithPatch(["animation": ap], dryRun: false)
-        return toolResult(res.ok ? "已更新动画设置。" : "更新失败。", ["ok": res.ok, "config": res.config], isError: !res.ok)
+        return toolResult(res.ok ? "已更新动画设置。" : "更新失败。",
+                          ["ok": res.ok, "config": res.config, "errors": res.errors], isError: !res.ok)
     case "splash_set_animation_overrides":
-        guard let id = args["id"] as? String, !id.isEmpty else { return toolResult("缺少 id。", ["ok": false], isError: true) }
-        if (args["reset"] as? Bool) == true {
-            let res = SplashConfig.updateWithPatch(["animation": ["overrides": [id: NSNull()]]], dryRun: false)
-            return toolResult("已重置动画参数。", ["ok": res.ok, "config": res.config], isError: !res.ok)
+        let id = args["id"] as? String ?? ""
+        if args["reset"] as? Bool == true {
+            let result = SplashConfig.updateWithPatch(["animation": ["overrides": [id: NSNull()]]], dryRun: false)
+            return toolResult(result.ok ? "已重置动画参数。" : "重置失败。",
+                              ["ok": result.ok, "config": result.config, "errors": result.errors], isError: !result.ok)
         }
-        var entry: [String: Any] = [:]
-        if let t = args["timings"] as? [String: Any] { entry["timings"] = t }
-        if let p = args["params"] as? [String: Any] { entry["params"] = p }
-        let res = SplashConfig.updateWithPatch(["animation": ["overrides": [id: entry]]], dryRun: false)
-        return toolResult(res.ok ? "已保存动画参数。" : "保存失败。", ["ok": res.ok, "config": res.config], isError: !res.ok)
+        guard let animation = AnimationCatalog.scanAll().first(where: { $0.valid && $0.id == id }) else {
+            return toolFailure("INVALID_ANIMATION", "未找到有效动画。", path: "id")
+        }
+        var patch: [String: Any] = [:]
+        var errors: [ValidationErrorItem] = []
+        for (key, schema) in [("timings", animation.timingsSchema), ("params", animation.paramsSchema)] {
+            guard let values = args[key] as? [String: Any], let schema = schema else { continue }
+            errors += SchemaValidator.validate(schema: schema, value: values, path: key)
+            let defaults = SchemaValidator.extractDefaults(schema: schema)
+            patch[key] = values.reduce(into: [String: Any]()) { diff, item in
+                let defaultValue = defaults[item.key] ?? NSNull()
+                let equal = NSDictionary(dictionary: ["value": defaultValue]).isEqual(to: ["value": item.value])
+                diff[item.key] = equal ? NSNull() : item.value
+            }
+        }
+        if let first = errors.first {
+            return toolResult(first.message, ["ok": false, "errors": errors.map { $0.toDict() }], isError: true)
+        }
+        let result = SplashConfig.updateWithPatch(["animation": ["overrides": [id: patch]]], dryRun: false)
+        return toolResult(result.ok ? "已保存动画参数。" : "保存失败。",
+                          ["ok": result.ok, "config": result.config, "errors": result.errors], isError: !result.ok)
     case "splash_preview":
-        var cliArgs = ["--preview"]
-        if let a = args["animation"] as? String, !a.isEmpty { cliArgs += ["--animation", a] }
-        if let m = args["mode"] as? String, !m.isEmpty { cliArgs += ["--mode", m] }
-        if let th = args["theme"] as? String, !th.isEmpty { cliArgs += ["--theme", th] }
-        let task = Process()
-        task.executableURL = SplashPaths.launcherExeURL
-        task.arguments = cliArgs
-        try? task.run()
-        return toolResult("已启动预览。", ["ok": true])
+        return preview(args)
+    case "splash_reset_quarantine":
+        let id = args["id"] as? String ?? ""
+        do {
+            try StateStore.update { $0.quarantine.removeValue(forKey: id) }
+            return toolResult("已清除隔离记录。", ["ok": true, "id": id])
+        } catch { return toolFailure((error as? FileLockError)?.rawValue ?? "IO_ERROR", error.localizedDescription) }
     case "splash_repair_shortcuts":
         let installed = FileManager.default.fileExists(atPath: SplashPaths.launcherExeURL.path)
         let plistPath = SplashPaths.launchAgentPlistURL.path
         let agentInstalled = FileManager.default.fileExists(atPath: plistPath)
-        var reloaded = false
-        if agentInstalled {
-            let uid = getuid()
-            let domain = "gui/\(uid)"
-            let bootout = Process()
-            bootout.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-            bootout.arguments = ["bootout", "\(domain)/\(SplashPaths.launchAgentLabel)"]
-            try? bootout.run(); bootout.waitUntilExit()
-            let bootstrap = Process()
-            bootstrap.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-            bootstrap.arguments = ["bootstrap", domain, plistPath]
-            try? bootstrap.run(); bootstrap.waitUntilExit()
-            reloaded = (bootstrap.terminationStatus == 0)
+        guard installed, agentInstalled else {
+            return toolFailure("PROCESS_FAILED", "找不到启动器或 LaunchAgent。")
         }
-        return toolResult(
-            "macOS 单图标模式检查完成（.app：\(installed ? "已安装" : "未找到")，LaunchAgent：\(agentInstalled ? (reloaded ? "已重载" : "已安装") : "未安装")）。",
-            ["ok": true, "applicable": false, "macAppInstalled": installed, "macAgentInstalled": agentInstalled, "agentReloaded": reloaded]
-        )
+        let domain = "gui/\(getuid())"
+        do {
+            try runChild("/bin/launchctl", ["bootout", "\(domain)/\(SplashPaths.launchAgentLabel)"], allowFailure: true)
+            try runChild("/bin/launchctl", ["bootstrap", domain, plistPath])
+            return toolResult("已重载启动监听代理。", ["ok": true, "agentReloaded": true])
+        } catch { return childFailure(error) }
     case "splash_open_folder":
         let t = (args["target"] as? String) ?? "data"
         let url: URL = (t == "logs") ? SplashPaths.logsDir : (t == "animations" ? SplashPaths.userAnimationsDir : (t == "runtime" ? SplashPaths.resourceDir : SplashPaths.dataDir))
@@ -238,63 +354,22 @@ func handleToolCall(_ params: [String: Any]) -> [String: Any] {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
         task.arguments = [url.path]
-        try? task.run()
-        return toolResult("已打开目录：\(url.path)", ["ok": true, "path": url.path])
-    case "splash_export_diagnostics":
-        try? FileManager.default.createDirectory(at: SplashPaths.diagnosticsDir, withIntermediateDirectories: true)
-        let ts = Int(Date().timeIntervalSince1970)
-        let zipURL = SplashPaths.diagnosticsDir.appendingPathComponent("diag-\(ts).zip")
-        let candidates = [
-            SplashPaths.userConfigURL.path,
-            SplashPaths.stateURL.path,
-            SplashPaths.lastRunLogURL.path,
-            SplashPaths.mcpLogURL.path,
-            SplashPaths.agentLogURL.path,
-            SplashPaths.runsJsonlURL.path
-        ].filter { FileManager.default.fileExists(atPath: $0) }
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
-        task.arguments = ["-j", zipURL.path] + candidates
-        try? task.run(); task.waitUntilExit()
-        return toolResult("已导出诊断包：\(zipURL.path)", ["ok": true, "path": zipURL.path])
-    case "splash_uninstall":
-        guard (args["confirm"] as? Bool) == true else {
-            return toolResult("卸载需要传入 confirm=true 确认。", ["ok": false], isError: true)
-        }
-        let keepUserData = (args["keepUserData"] as? Bool) ?? false
-        let srcScript = SplashPaths.resourceDir.appendingPathComponent("uninstall-macos.sh")
-        let tmpScript = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("ag-splash-uninstall-\(ProcessInfo.processInfo.processIdentifier).sh")
-        let fm = FileManager.default
-        try? fm.removeItem(at: tmpScript)
-        if fm.fileExists(atPath: srcScript.path) {
-            try? fm.copyItem(at: srcScript, to: tmpScript)
-        } else {
-            let fallback = """
-            #!/usr/bin/env bash
-            set -e
-            launchctl bootout "gui/$(id -u)/local.antigravity.splash-agent" >/dev/null 2>&1 || true
-            rm -f "${HOME}/Library/LaunchAgents/local.antigravity.splash-agent.plist"
-            rm -rf "/Applications/AntigravitySplash.app" "${HOME}/Applications/AntigravitySplash.app"
-            rm -rf "${HOME}/.gemini/config/plugins/antigravity-splash"
-            if [ "${1:-}" != "--keep-config" ]; then
-              rm -rf "${HOME}/Library/Application Support/AntigravitySplash"
-            fi
-            """
-            try? fallback.write(to: tmpScript, atomically: true, encoding: .utf8)
-        }
-        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tmpScript.path)
-        let extraFlag = keepUserData ? "--all --keep-config" : "--all"
-        let cmd = "nohup /bin/bash -c 'sleep 1; /bin/bash \"\(tmpScript.path)\" \(extraFlag) >/dev/null 2>&1; rm -f \"\(tmpScript.path)\"' >/dev/null 2>&1 &"
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/bin/sh")
-        task.arguments = ["-c", cmd]
         do {
             try task.run()
-            return toolResult("已启动后台一键卸载，请稍候 2 秒后重启 Antigravity 完成清理。", ["ok": true, "keepUserData": keepUserData])
-        } catch {
-            return toolResult("启动卸载程序失败：\(error.localizedDescription)", ["ok": false], isError: true)
-        }
+            return toolResult("已打开目录：\(url.path)", ["ok": true, "path": url.path, "target": t])
+        } catch { return childFailure(error) }
+    case "splash_export_diagnostics":
+        return exportDiagnostics(redact: args["redact"] as? Bool ?? true)
+    case "splash_uninstall":
+        guard args["confirm"] as? Bool == true else { return toolFailure("CONFIRMATION_REQUIRED", "卸载需要二次确认。") }
+        let keep = args["keepUserData"] as? Bool ?? false
+        let script = SplashPaths.resourceDir.appendingPathComponent("uninstall-macos.sh")
+        do {
+            _ = try withFileLock(SplashPaths.configLockURL) {
+                try runChild("/bin/bash", [script.path, "--all"] + (keep ? ["--keep-config"] : []))
+            }
+            return toolResult("已完成卸载。", ["ok": true, "keepUserData": keep])
+        } catch { return childFailure(error) }
     default:
         return toolResult("未知工具：\(name)", [:], isError: true)
     }
@@ -303,6 +378,14 @@ func handleToolCall(_ params: [String: Any]) -> [String: Any] {
 @main
 struct McpServerMain {
     static func main() {
+        let args = CommandLine.arguments
+        if args.count == 4 && args[1] == "--swap-install" {
+            if renamex_np(args[2], args[3], UInt32(RENAME_SWAP)) != 0 {
+                FileHandle.standardError.write(Data("Could not activate staged application: \(String(cString: strerror(errno)))\n".utf8))
+                exit(1)
+            }
+            return
+        }
         SplashLogger.shared.initMcp()
         while let line = readLine(strippingNewline: true) {
             if line.trimmingCharacters(in: .whitespaces).isEmpty { continue }
@@ -322,15 +405,20 @@ struct McpServerMain {
             case "ping":
                 writeResp(id: id, result: [:])
             case "tools/list":
-                writeResp(id: id, result: handleToolsList())
+                writeResp(id: id, result: ["tools": tools])
             case "tools/call":
                 writeResp(id: id, result: handleToolCall(params))
             case "resources/list":
                 writeResp(id: id, result: ["resources": [[
                     "uri": managerUiUri, "name": "Antigravity Splash Manager",
+                    "description": "Interactive management panel for Antigravity Splash v3.",
                     "mimeType": managerUiMime, "_meta": ["ui": ["prefersBorder": false]]
                 ]]])
             case "resources/read":
+                guard params["uri"] as? String == managerUiUri else {
+                    writeResp(id: id, errorCode: -32602, errorMsg: "Unknown resource URI")
+                    continue
+                }
                 let html = (try? String(contentsOf: SplashPaths.uiHtmlURL, encoding: .utf8)) ?? "<!doctype html><html><body>manager.html missing</body></html>"
                 writeResp(id: id, result: ["contents": [[
                     "uri": managerUiUri, "mimeType": managerUiMime, "text": html,

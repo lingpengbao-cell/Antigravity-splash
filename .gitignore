@@ -12,3 +12,6 @@ assets/animations/*
 !assets/animations/pulse-dots/
 !assets/animations/_template/
 bundle-manifest.json
+
+/WebView2Loader.dll
+__pycache__/

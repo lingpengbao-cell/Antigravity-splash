@@ -23,7 +23,8 @@
     "waitForApp": true,
     "readySettleMs": 250,
     "maxWaitForAppMs": 8000,
-    "watchdogMs": 15000
+    "watchdogMs": 15000,
+    "firstFrameTimeoutMs": 1500
   },
   "theme": {
     "exitTheme": "auto",

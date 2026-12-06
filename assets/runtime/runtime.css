@@ -49,12 +49,24 @@ html, body {
   bottom: 28px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 4;
-  font-size: 12px;
-  letter-spacing: 0.8px;
-  color: rgba(255, 255, 255, 0.3);
+  z-index: 5;
+  padding: 8px 16px;
+  border: 1px solid #b6b6b6;
+  border-radius: 6px;
+  background: #161616;
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+  transition: opacity 150ms ease;
+}
+
+.ag-skip-hint:focus-visible {
+  outline: 3px solid #95c7ff;
+  outline-offset: 3px;
+}
+
+.ag-skip-hint:disabled {
   pointer-events: none;
-  will-change: opacity;
 }
 
 #ag-debug-overlay {

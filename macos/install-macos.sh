@@ -9,7 +9,7 @@ AGENT_LABEL="local.antigravity.splash-agent"
 AGENT_DIR="${HOME}/Library/LaunchAgents"
 AGENT_PLIST="${AGENT_DIR}/${AGENT_LABEL}.plist"
 
-VERSION="3.0.4"
+VERSION="3.1.0"
 if [ -f "${ROOT_DIR}/VERSION" ]; then
   VERSION="$(tr -d ' \t\r\n' < "${ROOT_DIR}/VERSION")"
 fi
@@ -53,24 +53,35 @@ if [ "${FORCE_BUILD}" = false ] \
   USE_PREBUILT=true
 fi
 
+INSTALL_PARENT="$(dirname "${APP_DEST}")"
+mkdir -p "${INSTALL_PARENT}"
+TEMP_INSTALL="$(mktemp -d "${INSTALL_PARENT}/.splash-install.XXXXXX")"
+trap 'rm -rf "${TEMP_INSTALL}"' EXIT
+STAGED_APP="${TEMP_INSTALL}/AntigravitySplash.app"
 if [ "${USE_PREBUILT}" = true ]; then
-  echo "==> [1/5] 检测到预编译启动器，免编译直接安装 v${VERSION} -> ${APP_DEST}..."
-  if [ "$(cd "$(dirname "${PREBUILT_APP}")" && pwd)/$(basename "${PREBUILT_APP}")" != "${APP_DEST}" ]; then
-    rm -rf "${APP_DEST}"
-    cp -R "${PREBUILT_APP}" "${APP_DEST}"
-  fi
-  [ -f "${SCRIPT_DIR}/uninstall-macos.sh" ] && cp "${SCRIPT_DIR}/uninstall-macos.sh" "${APP_DEST}/Contents/Resources/uninstall-macos.sh"
-  chmod +x \
-    "${APP_DEST}/Contents/MacOS/AntigravitySplash" \
-    "${APP_DEST}/Contents/MacOS/AntigravitySplashMcp" \
-    "${APP_DEST}/Contents/MacOS/AntigravitySplashAgent" \
-    "${APP_DEST}/Contents/Resources/uninstall-macos.sh" 2>/dev/null || true
-  xattr -dr com.apple.quarantine "${APP_DEST}" >/dev/null 2>&1 || true
+  echo "==> [1/5] 暂存预编译启动器 v${VERSION}"
+  ditto "${PREBUILT_APP}" "${STAGED_APP}"
 else
-  echo "==> [1/5] 构建并安装原生开机动画启动器、插件后台与监听代理 v${VERSION}..."
-  chmod +x "${SCRIPT_DIR}/build-macos.sh"
-  "${SCRIPT_DIR}/build-macos.sh" "${APP_DEST}"
+  echo "==> [1/5] 构建启动器、插件后台与监听代理 v${VERSION}"
+  bash "${SCRIPT_DIR}/build-macos.sh" "${STAGED_APP}"
 fi
+
+for executable in AntigravitySplash AntigravitySplashMcp AntigravitySplashAgent; do
+  test -x "${STAGED_APP}/Contents/MacOS/${executable}"
+done
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${STAGED_APP}/Contents/Info.plist")" = "${VERSION}"
+for resource in config.schema.json splash-config.default.json mcp-contract.json ui/manager.html assets/runtime/host.html assets/animations/pulse-dots/animation.js; do
+  test -s "${STAGED_APP}/Contents/Resources/${resource}"
+done
+codesign --verify --deep --strict "${STAGED_APP}"
+xattr -dr com.apple.quarantine "${STAGED_APP}" >/dev/null 2>&1 || true
+if [ -d "${APP_DEST}" ]; then
+  "${STAGED_APP}/Contents/MacOS/AntigravitySplashMcp" --swap-install "${STAGED_APP}" "${APP_DEST}"
+else
+  mv "${STAGED_APP}" "${APP_DEST}"
+fi
+rm -rf "${TEMP_INSTALL}"
+trap - EXIT
 
 echo "==> [2/5] 写入安装元数据..."
 INSTALLED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"

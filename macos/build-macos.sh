@@ -24,7 +24,7 @@ if ! command -v swiftc >/dev/null 2>&1; then
   exit 1
 fi
 
-VERSION="3.0.4"
+VERSION="3.1.0"
 if [ -f "${ROOT_DIR}/VERSION" ]; then
   VERSION="$(tr -d ' \t\r\n' < "${ROOT_DIR}/VERSION")"
 fi
@@ -85,6 +85,7 @@ compile_bin "${OUT_APP}/Contents/MacOS/AntigravitySplash" \
 # 2. 编译插件后台 AntigravitySplashMcp
 compile_bin "${OUT_APP}/Contents/MacOS/AntigravitySplashMcp" \
   "${SHARED_SRCS[@]}" \
+  "${SCRIPT_DIR}/src/Mcp/StatsAnalyzer.swift" \
   "${SCRIPT_DIR}/src/Mcp/McpServer.swift"
 
 # 3. 编译后台冷启动监听代理 AntigravitySplashAgent（轻量无 WebKit，实现单图标体验）
@@ -101,6 +102,7 @@ chmod +x \
 cp -R "${ROOT_DIR}/assets/runtime" "${OUT_APP}/Contents/Resources/assets/runtime"
 cp -R "${ROOT_DIR}/assets/animations" "${OUT_APP}/Contents/Resources/assets/animations"
 cp "${ROOT_DIR}/splash-config.default.json" "${OUT_APP}/Contents/Resources/splash-config.default.json"
+cp "${ROOT_DIR}/tools/mcp-contract.json" "${OUT_APP}/Contents/Resources/mcp-contract.json"
 cp "${ROOT_DIR}/config.schema.json" "${OUT_APP}/Contents/Resources/config.schema.json"
 [ -f "${ROOT_DIR}/bundle-manifest.json" ] && cp "${ROOT_DIR}/bundle-manifest.json" "${OUT_APP}/Contents/Resources/bundle-manifest.json"
 [ -f "${ROOT_DIR}/ui/dist/manager.html" ] && cp "${ROOT_DIR}/ui/dist/manager.html" "${OUT_APP}/Contents/Resources/ui/manager.html"

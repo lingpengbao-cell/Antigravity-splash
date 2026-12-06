@@ -29,6 +29,7 @@ struct SplashConfig {
     var readySettleMs: Int = 250
     var maxWaitForAppMs: Int = 8000
     var watchdogMs: Int = 15000
+    var firstFrameTimeoutMs: Int = 1500
 
     var exitTheme: String = "auto"
     var lightBloomColor: String = "#FFFFFF"
@@ -54,49 +55,117 @@ struct SplashConfig {
     }
 
     static func loadOrBootstrap() -> SplashConfig {
-        let userURL = SplashPaths.userConfigURL
-        let fm = FileManager.default
-        try? fm.createDirectory(at: SplashPaths.dataDir, withIntermediateDirectories: true)
-        if !fm.fileExists(atPath: userURL.path) {
-            if fm.fileExists(atPath: SplashPaths.defaultConfigURL.path) {
-                try? fm.copyItem(at: SplashPaths.defaultConfigURL, to: userURL)
-            } else {
-                let def = SplashConfig()
-                try? save(def, to: userURL)
-                return def
+        do {
+            let root = try readCurrent()
+            if root.version == 3 && root.exists { return effective(root.values) }
+            return try withFileLock(SplashPaths.configLockURL) {
+                let latest = try readCurrent()
+                if latest.version < 3 || !latest.exists {
+                    try commit(latest.values, previousVersion: latest.version)
+                }
+                return effective(latest.values)
             }
+        } catch {
+            SplashLogger.shared.warn("Config load or migration failed: \(error.localizedDescription)")
+            return (try? readCurrent()).map { effective($0.values) } ?? SplashConfig()
         }
-        return loadFromFile(userURL)
     }
 
-    static func loadFromFile(_ url: URL) -> SplashConfig {
+    private static func readCurrent() throws -> (values: [String: Any], version: Int, exists: Bool) {
+        let root: [String: Any]
+        do {
+            let data = try Data(contentsOf: SplashPaths.userConfigURL)
+            guard let values = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            root = values
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return (defaults(), 3, false)
+        }
+        let version = (root["configVersion"] as? NSNumber)?.intValue ?? 1
+        if version > 3 { throw CocoaError(.fileReadUnknown) }
+        if version < 2 { return (convertV2ToV3(convertV1ToV2(root)), version, true) }
+        if version == 2 { return (convertV2ToV3(root), version, true) }
+        return (root, version, true)
+    }
+
+    static func defaults() -> [String: Any] {
+        if let data = try? Data(contentsOf: SplashPaths.defaultConfigURL),
+           let values = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            return values
+        }
+        return SplashConfig().toDict()
+    }
+
+    private static func effective(_ values: [String: Any]) -> SplashConfig {
         var cfg = SplashConfig()
-        guard let data = try? Data(contentsOf: url),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return cfg }
-        let ver = (root["configVersion"] as? NSNumber)?.intValue ?? 0
-        if ver < 2 {
-            try? FileManager.default.copyItem(at: url, to: URL(fileURLWithPath: url.path + ".v1.bak"))
-            let v3 = convertV2ToV3(convertV1ToV2(root))
-            cfg.applyDict(v3)
-            try? save(cfg, to: url)
-            return cfg
-        }
-        if ver == 2 {
-            try? FileManager.default.copyItem(at: url, to: URL(fileURLWithPath: url.path + ".v2.bak"))
-            let v3 = convertV2ToV3(root)
-            cfg.applyDict(v3)
-            try? save(cfg, to: url)
-            return cfg
-        }
         if let schema = loadSchema() {
             var warnings: [String] = []
-            let sanitized = SchemaValidator.mergeAndSanitize(schema: schema, userValues: root, warnings: &warnings)
-            for w in warnings { SplashLogger.shared.warn("Config warning: \(w)") }
-            cfg.applyDict(sanitized)
+            cfg.applyDict(SchemaValidator.mergeAndSanitize(schema: schema, userValues: values, warnings: &warnings))
+
         } else {
-            cfg.applyDict(root)
+            cfg.applyDict(values)
         }
         return cfg
+    }
+
+    private static func commit(_ values: [String: Any], previousVersion: Int, section: String? = nil) throws {
+        let url = SplashPaths.userConfigURL
+        let original: Data?
+        do { original = try Data(contentsOf: url) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile { original = nil }
+        let data: Data
+        if let original = original, previousVersion == 3, let section = section, let value = values[section] {
+            let replacement = try JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys])
+            data = Data(try replacingSection(section, in: String(decoding: original, as: UTF8.self),
+                                             with: String(decoding: replacement, as: UTF8.self)).utf8)
+        } else {
+            data = try JSONSerialization.data(withJSONObject: values, options: [.prettyPrinted, .sortedKeys]) + Data([10])
+        }
+        try writeDataAtomically(data, to: url) {
+            if let old = original {
+                if previousVersion < 3 {
+                    let suffix = previousVersion < 2 ? ".v1.bak" : ".v2.bak"
+                    let legacy = URL(fileURLWithPath: url.path + suffix)
+                    if !FileManager.default.fileExists(atPath: legacy.path) { try writeDataAtomically(old, to: legacy) }
+                }
+                try writeDataAtomically(old, to: URL(fileURLWithPath: url.path + ".bak"))
+            }
+        }
+    }
+
+    // The input has already parsed as JSON. Locate the top-level value without re-encoding its siblings.
+    private static func replacingSection(_ section: String, in json: String, with replacement: String) throws -> String {
+        let source = json as NSString
+        let tokenizer = try NSRegularExpression(pattern: #""(?:[^"\\]|\\.)*"|[{}\[\]:,]|[^\s{}\[\]:,"]+"#)
+        let tokens = tokenizer.matches(in: json, range: NSRange(location: 0, length: source.length))
+        var depth = 0, close: Int?, start: Int?, end: Int?
+        var pendingStart: Int?, pendingEnd: Int?
+        var hasProperty = false
+        for (index, match) in tokens.enumerated() {
+            let token = source.substring(with: match.range)
+            if depth == 1 && (token == "," || token == "}") {
+                if let found = pendingStart, let finish = pendingEnd { start = found; end = finish }
+                pendingStart = nil
+                pendingEnd = nil
+                if token == "}" { close = match.range.location }
+            }
+            if pendingStart != nil { pendingEnd = NSMaxRange(match.range) }
+            if depth == 1 && token.hasPrefix("\"") && index + 2 < tokens.count &&
+               source.substring(with: tokens[index + 1].range) == ":" {
+                hasProperty = true
+                if let name = try? JSONSerialization.jsonObject(with: Data(token.utf8), options: .fragmentsAllowed) as? String,
+                   name == section { pendingStart = tokens[index + 2].range.location }
+            }
+            if token == "{" || token == "[" { depth += 1 }
+            if token == "}" || token == "]" { depth -= 1 }
+        }
+        if let start = start, let end = end {
+            return source.replacingCharacters(in: NSRange(location: start, length: end - start), with: replacement)
+        }
+        guard let close = close else { throw CocoaError(.fileReadCorruptFile) }
+        let insertion = (hasProperty ? "," : "") + "\"\(section)\": " + replacement
+        return source.replacingCharacters(in: NSRange(location: close, length: 0), with: insertion)
     }
 
     private static func convertV1ToV2(_ v1: [String: Any]) -> [String: Any] {
@@ -174,6 +243,7 @@ struct SplashConfig {
             if let b = r["waitForApp"] as? Bool { waitForApp = b }
             if let i = (r["readySettleMs"] as? NSNumber)?.intValue { readySettleMs = i }
             if let i = (r["maxWaitForAppMs"] as? NSNumber)?.intValue { maxWaitForAppMs = i }
+            if let i = (r["firstFrameTimeoutMs"] as? NSNumber)?.intValue { firstFrameTimeoutMs = min(5000, max(500, i)) }
             if let i = (r["watchdogMs"] as? NSNumber)?.intValue { watchdogMs = i }
         }
         if let th = root["theme"] as? [String: Any] {
@@ -218,37 +288,13 @@ struct SplashConfig {
             "app": ["windowsExePath": windowsExePath, "macAppPath": macAppPath, "macBundleId": macBundleId],
             "window": ["mode": windowMode, "defaultSizeRatio": defaultSizeRatio, "cornerRadius": cornerRadius, "alignCorrection": alignCorrection],
             "playback": ["playMode": playMode, "fullPlaysBeforeCompact": fullPlaysBeforeCompact, "playbackRate": playbackRate, "respectReducedMotion": respectReducedMotion],
-            "readiness": ["waitForApp": waitForApp, "readySettleMs": readySettleMs, "maxWaitForAppMs": maxWaitForAppMs, "watchdogMs": watchdogMs],
+            "readiness": ["waitForApp": waitForApp, "readySettleMs": readySettleMs, "maxWaitForAppMs": maxWaitForAppMs, "watchdogMs": watchdogMs, "firstFrameTimeoutMs": firstFrameTimeoutMs],
             "theme": ["exitTheme": exitTheme, "lightBloomColor": lightBloomColor, "darkBloomColor": darkBloomColor],
             "animation": ["selection": animSelection, "active": animActive, "pool": animPool, "overrides": animOverrides],
             "runtimeTimings": ["skipFadeMs": skipFadeMs, "minimalInMs": minimalInMs, "minimalOutMs": minimalOutMs, "breathPeriodMs": breathPeriodMs],
             "stats": ["maxRuns": maxRuns],
             "debug": ["showPhaseOverlay": showPhaseOverlay]
         ]
-    }
-
-    static func save(_ cfg: SplashConfig, to url: URL) throws {
-        try saveDict(cfg.toDict(), to: url)
-    }
-
-    static func saveDict(_ dict: [String: Any], to url: URL) throws {
-        let data = try JSONSerialization.data(withJSONObject: dict, options: [.prettyPrinted, .sortedKeys])
-        if let str = String(data: data, encoding: .utf8) {
-            try writeFileAtomically(content: str + "\n", to: url)
-        }
-    }
-
-    static func withConfigLock<T>(_ body: () -> T) -> T {
-        try? FileManager.default.createDirectory(at: SplashPaths.dataDir, withIntermediateDirectories: true)
-        let fd = open(SplashPaths.configLockURL.path, O_CREAT | O_RDWR, 0o600)
-        if fd >= 0 { flock(fd, LOCK_EX) }
-        defer {
-            if fd >= 0 {
-                flock(fd, LOCK_UN)
-                close(fd)
-            }
-        }
-        return body()
     }
 
     static func applyMergePatch(target: Any?, patch: Any?) -> Any {
@@ -261,29 +307,52 @@ struct SplashConfig {
         return result
     }
 
-    static func updateWithPatch(_ patch: [String: Any], dryRun: Bool) -> (ok: Bool, config: [String: Any], errors: [[String: Any]]) {
-        return withConfigLock {
-            let current = loadOrBootstrap().toDict()
-            guard var merged = applyMergePatch(target: current, patch: patch) as? [String: Any] else {
-                return (false, current, [["path": "", "code": "type", "message": "Invalid patch"]])
+    typealias WriteResult = (ok: Bool, config: [String: Any], errors: [[String: Any]])
+
+    private static func transaction(dryRun: Bool = false, allowCorrupt: Bool = false, section: String? = nil,
+                                    _ change: @escaping ([String: Any]) -> WriteResult) -> WriteResult {
+        let operation = {
+            let previous: (values: [String: Any], version: Int, exists: Bool)
+            do {
+                previous = try readCurrent()
+            } catch where allowCorrupt {
+                previous = (defaults(), 3, true)
             }
+            let result = change(previous.values)
+            if result.ok && !dryRun { try commit(result.config, previousVersion: previous.version, section: section) }
+            return result
+        }
+        do {
+            return try dryRun ? operation() : withFileLock(SplashPaths.configLockURL, operation)
+        } catch {
+            let code = (error as? FileLockError)?.rawValue ?? "CONFIG_IO_ERROR"
+            return (false, [:], [["path": "", "code": code, "message": error.localizedDescription]])
+        }
+    }
+
+    static func updateWithPatch(_ patch: [String: Any], dryRun: Bool) -> WriteResult {
+        transaction(dryRun: dryRun) { values in
+            let current = effective(values).toDict()
+            var merged = applyMergePatch(target: current, patch: patch) as? [String: Any] ?? current
             merged["configVersion"] = 3
             if let schema = loadSchema() {
-                let errs = SchemaValidator.validate(schema: schema, value: merged)
-                if !errs.isEmpty {
-                    return (false, current, errs.map { $0.toDict() })
-                }
+                let errors = SchemaValidator.validate(schema: schema, value: merged)
+                if !errors.isEmpty { return (false, current, errors.map { $0.toDict() }) }
             }
-            var validated = SplashConfig()
-            validated.applyDict(merged)
-            let finalDict = validated.toDict()
-            if !dryRun {
-                let bak = URL(fileURLWithPath: SplashPaths.userConfigURL.path + ".bak")
-                try? FileManager.default.removeItem(at: bak)
-                try? FileManager.default.copyItem(at: SplashPaths.userConfigURL, to: bak)
-                try? saveDict(finalDict, to: SplashPaths.userConfigURL)
-            }
-            return (true, finalDict, [])
+            return (true, effective(merged).toDict(), [])
+        }
+    }
+
+    static func resetSection(_ section: String) -> WriteResult {
+        let def = defaults()
+        guard section == "all" || def[section] is [String: Any] else {
+            return (false, [:], [["path": section, "code": "INVALID_SECTION", "message": "Specify a configuration section or all."]])
+        }
+        return transaction(allowCorrupt: section == "all", section: section == "all" ? nil : section) { current in
+            if section == "all" { return (true, def, []) }
+            var next = current
+            next[section] = def[section]
+            return (true, next, [])
         }
     }
 }
@@ -299,7 +368,34 @@ struct WindowBounds {
     var isValidSize: Bool { width >= 200 && height >= 150 }
 }
 
+struct QuarantineEntry: Codable {
+    var version: String
+    var digest: String
+    var consecutiveFailures: Int
+    var quarantined: Bool
+    var lastReason: String
+    var updatedAt: String
+}
+
 struct StateData {
+    var quarantine: [String: QuarantineEntry] = [:]
+
+    func matchingFailure(_ animation: AnimationInfo, digest: String) -> QuarantineEntry? {
+        guard let entry = quarantine[animation.id], entry.version == animation.version, entry.digest == digest else { return nil }
+        return entry
+    }
+
+    mutating func recordFailure(_ animation: AnimationInfo, digest: String, reason: String) {
+        let failures = min(2, (matchingFailure(animation, digest: digest)?.consecutiveFailures ?? 0) + 1)
+        quarantine[animation.id] = QuarantineEntry(version: animation.version, digest: digest,
+            consecutiveFailures: failures, quarantined: failures >= 2, lastReason: reason,
+            updatedAt: ISO8601DateFormatter().string(from: Date()))
+    }
+
+    mutating func clearFailure(_ animation: AnimationInfo, digest: String) {
+        if matchingFailure(animation, digest: digest) != nil { quarantine.removeValue(forKey: animation.id) }
+    }
+
     var playCount: Int = 0
     var playCountByAnimation: [String: Int] = [:]
     var animationCursor: Int = 0
@@ -328,6 +424,10 @@ struct RunRecord {
     var durationMs: Int
     var avgFrameMs: Double
     var maxFrameMs: Double
+    var hostLaunchMs = -1
+    var webviewReadyMs = -1
+    var firstFrameMs = -1
+    var clickThroughMs = -1
 
     func toDict() -> [String: Any] {
         return [
@@ -335,7 +435,9 @@ struct RunRecord {
             "fallback": fallback, "fallbackReason": fallbackReason,
             "mode": mode, "theme": theme, "windowMode": windowMode,
             "appReadyMs": appReadyMs, "exitReason": exitReason,
-            "durationMs": durationMs, "avgFrameMs": avgFrameMs, "maxFrameMs": maxFrameMs
+            "durationMs": durationMs, "avgFrameMs": avgFrameMs, "maxFrameMs": maxFrameMs,
+            "hostLaunchMs": hostLaunchMs, "webviewReadyMs": webviewReadyMs,
+            "firstFrameMs": firstFrameMs, "clickThroughMs": clickThroughMs
         ]
     }
 }
@@ -345,6 +447,14 @@ enum StateStore {
         var st = StateData()
         guard let data = try? Data(contentsOf: SplashPaths.stateURL),
               let d = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return st }
+        if let entries = d["quarantine"] as? [String: Any] {
+            for (id, entry) in entries {
+                if let data = try? JSONSerialization.data(withJSONObject: entry, options: .fragmentsAllowed),
+                   let record = try? JSONDecoder().decode(QuarantineEntry.self, from: data) {
+                    st.quarantine[id] = record
+                }
+            }
+        }
         st.playCount = max(0, (d["playCount"] as? NSNumber)?.intValue ?? 0)
         st.animationCursor = max(0, (d["animationCursor"] as? NSNumber)?.intValue ?? 0)
         st.lastAnimationId = (d["lastAnimationId"] as? String) ?? ""
@@ -371,9 +481,20 @@ enum StateStore {
         return st
     }
 
-    static func save(_ st: StateData) {
+    private static let lockURL = SplashPaths.dataDir.appendingPathComponent(".state.lock")
+
+    static func update(_ change: (inout StateData) -> Void) throws {
+        try withFileLock(lockURL) {
+            var latest = load()
+            change(&latest)
+            try save(latest)
+        }
+    }
+
+    private static func save(_ st: StateData) throws {
         let b = st.lastWindowBounds ?? WindowBounds()
         let root: [String: Any] = [
+            "quarantine": try JSONSerialization.jsonObject(with: JSONEncoder().encode(st.quarantine)),
             "playCount": st.playCount,
             "playCountByAnimation": st.playCountByAnimation,
             "animationCursor": st.animationCursor,
@@ -384,23 +505,27 @@ enum StateStore {
             ],
             "lastResolvedTheme": st.lastResolvedTheme
         ]
-        if let data = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys]),
-           let str = String(data: data, encoding: .utf8) {
-            try? writeFileAtomically(content: str + "\n", to: SplashPaths.stateURL)
-        }
+        let data = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+        try writeDataAtomically(data + Data([10]), to: SplashPaths.stateURL)
     }
 
     static func appendRunRecord(_ rec: RunRecord, maxRuns: Int = 200) {
-        let cap = max(20, min(1000, maxRuns))
-        guard let data = try? JSONSerialization.data(withJSONObject: rec.toDict()),
-              let line = String(data: data, encoding: .utf8) else { return }
-        var lines: [String] = []
-        if let raw = try? String(contentsOf: SplashPaths.runsJsonlURL, encoding: .utf8) {
-            lines = raw.components(separatedBy: .newlines).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        do {
+            try withFileLock(lockURL) {
+                let cap = max(20, min(1000, maxRuns))
+                let data = try JSONSerialization.data(withJSONObject: rec.toDict())
+                let raw: String
+                do { raw = try String(contentsOf: SplashPaths.runsJsonlURL, encoding: .utf8) }
+                catch let error as CocoaError where error.code == .fileReadNoSuchFile { raw = "" }
+                var lines = raw.split(whereSeparator: \.isNewline).filter {
+                    (try? JSONSerialization.jsonObject(with: Data($0.utf8))) is [String: Any]
+                }.map(String.init)
+                lines.append(String(decoding: data, as: UTF8.self))
+                try writeFileAtomically(content: lines.suffix(cap).joined(separator: "\n") + "\n", to: SplashPaths.runsJsonlURL)
+            }
+        } catch {
+            SplashLogger.shared.warn("Could not append run record: \(error.localizedDescription)")
         }
-        lines.append(line)
-        if lines.count > cap { lines = Array(lines.suffix(cap)) }
-        try? writeFileAtomically(content: lines.joined(separator: "\n") + "\n", to: SplashPaths.runsJsonlURL)
     }
 
     static func readRunRecords(limit: Int = 200) -> [RunRecord] {
@@ -422,7 +547,9 @@ enum StateStore {
                 exitReason: (d["exitReason"] as? String) ?? "",
                 durationMs: (d["durationMs"] as? NSNumber)?.intValue ?? 0,
                 avgFrameMs: (d["avgFrameMs"] as? NSNumber)?.doubleValue ?? 0,
-                maxFrameMs: (d["maxFrameMs"] as? NSNumber)?.doubleValue ?? 0
+                maxFrameMs: (d["maxFrameMs"] as? NSNumber)?.doubleValue ?? 0,
+                hostLaunchMs: d["hostLaunchMs"] as? Int ?? -1, webviewReadyMs: d["webviewReadyMs"] as? Int ?? -1,
+                firstFrameMs: d["firstFrameMs"] as? Int ?? -1, clickThroughMs: d["clickThroughMs"] as? Int ?? -1
             ))
         }
         return limit > 0 && out.count > limit ? Array(out.suffix(limit)) : out

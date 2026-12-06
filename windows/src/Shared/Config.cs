@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
-using System.Threading;
+using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 
 namespace AntigravitySplashLauncher
@@ -36,6 +36,7 @@ namespace AntigravitySplashLauncher
         public bool WaitForApp = true;
         public int ReadySettleMs = 250;
         public int MaxWaitForAppMs = 8000;
+        public int FirstFrameTimeoutMs = 1500;
         public int WatchdogMs = 15000;
     }
 
@@ -158,96 +159,67 @@ namespace AntigravitySplashLauncher
 
         public static SplashConfig LoadOrBootstrap()
         {
-            string userPath = Paths.UserConfigPath;
             try
             {
-                Directory.CreateDirectory(Paths.DataDir);
-                if (!File.Exists(userPath))
+                int version;
+                var current = ReadCurrent(out version);
+                if (version == 3 && File.Exists(Paths.UserConfigPath)) return Effective(current);
+                return StateStore.WithWriteLock(ConfigWriteMutexName, () =>
                 {
-                    if (File.Exists(Paths.LegacyRuntimeConfigPath))
-                    {
-                        File.Copy(Paths.LegacyRuntimeConfigPath, userPath, false);
-                        Log.Info("Copied legacy runtime splash-config.json to user data directory for migration.");
-                    }
-                    else if (File.Exists(Paths.DefaultConfigPath))
-                    {
-                        File.Copy(Paths.DefaultConfigPath, userPath, false);
-                        Log.Info("Bootstrapped user splash-config.json from default config.");
-                    }
-                    else
-                    {
-                        var defCfg = new SplashConfig();
-                        SaveConfig(userPath, defCfg);
-                        Log.Info("Created default user splash-config.json.");
-                        return defCfg;
-                    }
-                }
+                    int latestVersion;
+                    var latest = ReadCurrent(out latestVersion);
+                    if (latestVersion < 3 || !File.Exists(Paths.UserConfigPath))
+                        Commit(latest, latestVersion);
+                    return Effective(latest);
+                });
             }
             catch (Exception ex)
             {
-                Log.Warn("Failed to bootstrap user config: " + ex.Message);
+                Log.Warn("Config load or migration failed: " + ex.Message);
+                try { int version; return Effective(ReadCurrent(out version)); }
+                catch { return new SplashConfig(); }
             }
-
-            return LoadFromFile(userPath);
         }
 
-        public static SplashConfig LoadFromFile(string configPath)
+        public static string ReadHostPath()
         {
-            var cfg = new SplashConfig();
-            if (!File.Exists(configPath)) return cfg;
+            string path = File.Exists(Paths.UserConfigPath) ? Paths.UserConfigPath : Paths.LegacyRuntimeConfigPath;
+            var root = LoadRawUserDict(File.Exists(path) ? path : Paths.DefaultConfigPath);
+            return ReadInt(root, "configVersion", 0) < 2
+                ? ReadString(root, "antigravityExePath", "")
+                : ReadString(ReadDict(root, "app"), "windowsExePath", "");
+        }
 
-            try
+        private static Dictionary<string, object> ReadCurrent(out int version)
+        {
+            string path = Paths.UserConfigPath;
+            if (!File.Exists(path)) path = Paths.LegacyRuntimeConfigPath;
+            if (!File.Exists(path))
             {
-                string raw = File.ReadAllText(configPath, Encoding.UTF8);
-                var ser = new JavaScriptSerializer();
-                var root = ser.Deserialize<Dictionary<string, object>>(raw);
-                if (root == null)
-                {
-                    Log.Warn("Config JSON is empty or null; using defaults.");
-                    return cfg;
-                }
-
-                int version = ReadInt(root, "configVersion", 0);
-                if (version < 2)
-                {
-                    Log.Info("Detected v1 splash-config.json; migrating v1 -> v2 -> v3.");
-                    TryBackup(configPath, configPath + ".v1.bak");
-                    var v2Dict = ConvertV1ToV2Dict(root);
-                    var v3Dict = ConvertV2ToV3Dict(v2Dict);
-                    ApplyV3FromDict(cfg, v3Dict);
-                    TryPersistMigrated(configPath, cfg);
-                    return cfg;
-                }
-                if (version == 2)
-                {
-                    Log.Info("Detected v2 splash-config.json; migrating v2 -> v3.");
-                    TryBackup(configPath, configPath + ".v2.bak");
-                    var v3Dict = ConvertV2ToV3Dict(root);
-                    ApplyV3FromDict(cfg, v3Dict);
-                    TryPersistMigrated(configPath, cfg);
-                    return cfg;
-                }
-
-                // v3: validate/sanitize via config.schema.json if available
-                var schema = LoadSchema();
-                if (schema != null)
-                {
-                    var warnings = new List<string>();
-                    var sanitized = SchemaValidator.MergeAndSanitize(schema, root, warnings);
-                    foreach (var w in warnings) Log.Warn("Config schema warning: " + w);
-                    ApplyV3FromDict(cfg, sanitized);
-                }
-                else
-                {
-                    ApplyV3FromDict(cfg, root);
-                }
+                version = 3;
+                return LoadDefaultDict();
             }
-            catch (Exception ex)
+            var root = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(path, Encoding.UTF8));
+            if (root == null) throw new InvalidDataException("Config must be an object.");
+            version = ReadInt(root, "configVersion", 1);
+            if (version > 3) throw new InvalidDataException("Unsupported config version.");
+            if (version < 2) return ConvertV2ToV3Dict(ConvertV1ToV2Dict(root));
+            if (version == 2) return ConvertV2ToV3Dict(root);
+            return root;
+        }
+
+        private static SplashConfig Effective(Dictionary<string, object> values)
+        {
+            var config = new SplashConfig();
+            var schema = LoadSchema();
+            if (schema != null)
             {
-                Log.Warn("Failed to parse splash-config.json (falling back to defaults): " + ex.Message);
-            }
+                var warnings = new List<string>();
+                values = SchemaValidator.MergeAndSanitize(schema, values, warnings);
 
-            return cfg;
+            }
+            ApplyV3FromDict(config, values);
+            return config;
         }
 
         public static Dictionary<string, object> LoadRawUserDict(string configPath)
@@ -263,18 +235,6 @@ namespace AntigravitySplashLauncher
             {
                 return new Dictionary<string, object>();
             }
-        }
-
-        private static void TryBackup(string src, string bak)
-        {
-            try { File.Copy(src, bak, true); }
-            catch (Exception ex) { Log.Warn("Failed to create config backup " + bak + ": " + ex.Message); }
-        }
-
-        private static void TryPersistMigrated(string configPath, SplashConfig cfg)
-        {
-            try { SaveConfig(configPath, cfg); }
-            catch (Exception ex) { Log.Warn("Failed to persist migrated v3 config: " + ex.Message); }
         }
 
         private static Dictionary<string, object> ConvertV1ToV2Dict(Dictionary<string, object> v1)
@@ -425,6 +385,7 @@ namespace AntigravitySplashLauncher
                 cfg.Readiness.WaitForApp = ReadBool(rd, "waitForApp", cfg.Readiness.WaitForApp);
                 cfg.Readiness.ReadySettleMs = ReadIntRange(rd, "readySettleMs", cfg.Readiness.ReadySettleMs, 0, 5000);
                 cfg.Readiness.MaxWaitForAppMs = ReadIntRange(rd, "maxWaitForAppMs", cfg.Readiness.MaxWaitForAppMs, 500, 60000);
+                cfg.Readiness.FirstFrameTimeoutMs = ReadIntRange(rd, "firstFrameTimeoutMs", 1500, 500, 5000);
                 cfg.Readiness.WatchdogMs = ReadIntRange(rd, "watchdogMs", cfg.Readiness.WatchdogMs, 2000, 120000);
             }
 
@@ -555,7 +516,8 @@ namespace AntigravitySplashLauncher
                         { "waitForApp", Readiness.WaitForApp },
                         { "readySettleMs", Readiness.ReadySettleMs },
                         { "maxWaitForAppMs", Readiness.MaxWaitForAppMs },
-                        { "watchdogMs", Readiness.WatchdogMs }
+                        { "watchdogMs", Readiness.WatchdogMs },
+                        { "firstFrameTimeoutMs", Readiness.FirstFrameTimeoutMs }
                     }
                 },
                 { "theme", new Dictionary<string, object>
@@ -594,135 +556,116 @@ namespace AntigravitySplashLauncher
             };
         }
 
-        public static void SaveConfig(string path, SplashConfig cfg)
+        private static void Commit(Dictionary<string, object> values, int previousVersion, string section = null)
         {
-            SaveDict(path, cfg.ToSerializableDict());
-        }
-
-        public static void SaveDict(string path, Dictionary<string, object> dict)
-        {
+            string path = Paths.UserConfigPath;
+            bool existing = File.Exists(path);
+            string source = existing ? path : Paths.LegacyRuntimeConfigPath;
+            var original = File.Exists(source) ? File.ReadAllBytes(source) : null;
             var serializer = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
-            string raw = serializer.Serialize(dict);
-            StateStore.WriteAtomic(path, JsonFormatter.Format(raw));
+            string formatted = existing && previousVersion == 3 && section != null
+                ? ReplaceSection(Encoding.UTF8.GetString(original), section, JsonFormatter.Format(serializer.Serialize(values[section])).Trim(), serializer)
+                : JsonFormatter.Format(serializer.Serialize(values));
+            StateStore.WriteAtomic(path, formatted, () =>
+            {
+                if (original == null) return;
+                if (previousVersion < 3)
+                {
+                    string legacy = path + (previousVersion < 2 ? ".v1.bak" : ".v2.bak");
+                    if (!File.Exists(legacy)) StateStore.WriteAtomicBytes(legacy, original);
+                }
+                StateStore.WriteAtomicBytes(path + ".bak", original);
+            });
         }
 
-        /// <summary>
-        /// Cross-process locked read-patch-validate-write (SPEC §4.5 & §6.3 #5).
-        /// </summary>
+        // Input has already parsed as JSON. Replace its top-level value without re-encoding its siblings.
+        private static string ReplaceSection(string json, string section, string replacement, JavaScriptSerializer serializer)
+        {
+            var tokens = Regex.Matches(json, @"""(?:[^""\\]|\\.)*""|[{}\[\]:,]|[^\s{}\[\]:,""]+");
+            int depth = 0, close = -1, start = -1, end = -1, pendingStart = -1, pendingEnd = -1;
+            bool hasProperty = false;
+            for (int i = 0; i < tokens.Count; i++)
+            {
+                var match = tokens[i];
+                string token = match.Value;
+                if (depth == 1 && (token == "," || token == "}"))
+                {
+                    if (pendingStart >= 0 && pendingEnd >= 0) { start = pendingStart; end = pendingEnd; }
+                    pendingStart = -1;
+                    pendingEnd = -1;
+                    if (token == "}") close = match.Index;
+                }
+                if (pendingStart >= 0) pendingEnd = match.Index + match.Length;
+                if (depth == 1 && token.StartsWith("\"", StringComparison.Ordinal) &&
+                    i + 2 < tokens.Count && tokens[i + 1].Value == ":")
+                {
+                    hasProperty = true;
+                    if (serializer.Deserialize<string>(token) == section) pendingStart = tokens[i + 2].Index;
+                }
+                if (token == "{" || token == "[") depth++;
+                if (token == "}" || token == "]") depth--;
+            }
+            if (start >= 0) return json.Substring(0, start) + replacement + json.Substring(end);
+            if (close < 0) throw new InvalidDataException("Config must be an object.");
+            return json.Insert(close, (hasProperty ? "," : "") + serializer.Serialize(section) + ": " + replacement);
+        }
+
+        private static ConfigUpdateResult Transaction(bool dryRun, Func<Dictionary<string, object>, ConfigUpdateResult> change, bool allowCorrupt = false, string section = null)
+        {
+            Func<ConfigUpdateResult> operation = () =>
+            {
+                int version;
+                Dictionary<string, object> current;
+                try { current = ReadCurrent(out version); }
+                catch { if (!allowCorrupt) throw; current = LoadDefaultDict(); version = 3; }
+                var result = change(current);
+                if (result.Ok && !dryRun) Commit(result.Config, version, section);
+                return result;
+            };
+            try { return dryRun ? operation() : StateStore.WithWriteLock(ConfigWriteMutexName, operation); }
+            catch (Exception ex)
+            {
+                var code = ex is TimeoutException ? "LOCK_TIMEOUT" : "CONFIG_IO_ERROR";
+                return Failure("", code, ex.Message);
+            }
+        }
+
+        private static ConfigUpdateResult Failure(string path, string code, string message)
+        {
+            var result = new ConfigUpdateResult { Config = new Dictionary<string, object>() };
+            result.Errors.Add(new ValidationError { Path = path, Code = code, Message = message });
+            return result;
+        }
+
         public static ConfigUpdateResult UpdateWithPatch(Dictionary<string, object> patch, bool dryRun)
         {
-            return WithConfigLock(() =>
+            return Transaction(dryRun, values =>
             {
-                var res = new ConfigUpdateResult();
-                var current = LoadOrBootstrap().ToSerializableDict();
-                var merged = ApplyMergePatch(current, patch) as Dictionary<string, object>;
-                if (merged == null)
-                {
-                    res.Ok = false;
-                    res.Config = current;
-                    res.Errors.Add(new ValidationError { Path = "", Code = "type", Message = "Patch must produce an object" });
-                    return res;
-                }
+                var current = Effective(values).ToSerializableDict();
+                var merged = (Dictionary<string, object>)ApplyMergePatch(current, patch);
                 merged["configVersion"] = 3;
-
                 var schema = LoadSchema();
                 if (schema != null)
                 {
-                    var errs = SchemaValidator.Validate(schema, merged, "");
-                    if (errs.Count > 0)
-                    {
-                        res.Ok = false;
-                        res.Config = current;
-                        res.Errors = errs;
-                        return res;
-                    }
+                    var errors = SchemaValidator.Validate(schema, merged, "");
+                    if (errors.Count > 0) return new ConfigUpdateResult { Config = current, Errors = errors };
                 }
-
-                var validatedCfg = new SplashConfig();
-                ApplyV3FromDict(validatedCfg, merged);
-                var finalDict = validatedCfg.ToSerializableDict();
-
-                if (!dryRun)
-                {
-                    if (File.Exists(Paths.UserConfigPath))
-                    {
-                        TryBackup(Paths.UserConfigPath, Paths.UserConfigPath + ".bak");
-                    }
-                    SaveDict(Paths.UserConfigPath, finalDict);
-                }
-
-                res.Ok = true;
-                res.Config = finalDict;
-                return res;
+                return new ConfigUpdateResult { Ok = true, Config = Effective(merged).ToSerializableDict() };
             });
         }
 
         public static ConfigUpdateResult ResetSection(string section)
         {
-            return WithConfigLock(() =>
+            var defaults = LoadDefaultDict();
+            object value;
+            if (section != "all" && (!defaults.TryGetValue(section, out value) || !(value is Dictionary<string, object>)))
+                return Failure(section, "INVALID_SECTION", "Specify a configuration section or all.");
+            return Transaction(false, current =>
             {
-                var res = new ConfigUpdateResult();
-                var defaults = LoadDefaultDict();
-                var current = LoadOrBootstrap().ToSerializableDict();
-                string sec = string.IsNullOrWhiteSpace(section) ? "all" : section.Trim();
-
-                Dictionary<string, object> next;
-                if (string.Equals(sec, "all", StringComparison.OrdinalIgnoreCase))
-                {
-                    next = SchemaValidator.DeepClone(defaults) as Dictionary<string, object>;
-                }
-                else if (defaults.ContainsKey(sec))
-                {
-                    next = SchemaValidator.DeepClone(current) as Dictionary<string, object>;
-                    next[sec] = SchemaValidator.DeepClone(defaults[sec]);
-                }
-                else
-                {
-                    res.Ok = false;
-                    res.Config = current;
-                    res.Errors.Add(new ValidationError { Path = sec, Code = "unknownSection", Message = "Unknown config section: " + sec });
-                    return res;
-                }
-
-                if (File.Exists(Paths.UserConfigPath))
-                {
-                    TryBackup(Paths.UserConfigPath, Paths.UserConfigPath + ".bak");
-                }
-                SaveDict(Paths.UserConfigPath, next);
-                res.Ok = true;
-                res.Config = next;
-                return res;
-            });
-        }
-
-        public static T WithConfigLock<T>(Func<T> action)
-        {
-            Mutex mutex = null;
-            bool acquired = false;
-            try
-            {
-                mutex = new Mutex(false, ConfigWriteMutexName);
-                try
-                {
-                    acquired = mutex.WaitOne(5000);
-                }
-                catch (AbandonedMutexException)
-                {
-                    acquired = true;
-                }
-                return action();
-            }
-            finally
-            {
-                if (acquired && mutex != null)
-                {
-                    try { mutex.ReleaseMutex(); } catch { }
-                }
-                if (mutex != null)
-                {
-                    try { mutex.Dispose(); } catch { }
-                }
-            }
+                if (section == "all") return new ConfigUpdateResult { Ok = true, Config = defaults };
+                current[section] = defaults[section];
+                return new ConfigUpdateResult { Ok = true, Config = current };
+            }, section == "all", section == "all" ? null : section);
         }
 
         /// <summary>
@@ -769,7 +712,7 @@ namespace AntigravitySplashLauncher
             Dictionary<string, object> fallbackAnimation)
         {
             var dict = ToSerializableDict();
-            dict["version"] = version ?? "3.0.4";
+            dict["version"] = version ?? "3.1.0";
             dict["reducedMotion"] = reducedMotion;
             dict["resolvedTheme"] = resolvedTheme ?? "light";
             dict["resolvedPlayMode"] = resolvedPlayMode ?? "full";

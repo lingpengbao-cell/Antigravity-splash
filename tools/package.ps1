@@ -31,12 +31,13 @@ if (-not $SkipBuild) {
   & (Join-Path $rootDir 'tools\build-ui.ps1')
 }
 if (-not (Test-Path $exePath)) { throw "找不到启动器：$exePath" }
+if (-not (Test-Path (Join-Path $rootDir 'WebView2Loader.dll'))) { throw '找不到 x64 WebView2Loader.dll' }
 if (-not (Test-Path $mcpExePath)) { throw "找不到插件后台：$mcpExePath" }
 
 $distDir = Join-Path $rootDir 'dist'
 New-Item -ItemType Directory -Path $distDir -Force | Out-Null
 
-$stageRoot = Join-Path $env:TEMP ("antigravity-splash-pkg-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+$stageRoot = Join-Path ([IO.Path]::GetTempPath()) ("antigravity-splash-pkg-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
 $stageDir = Join-Path $stageRoot 'antigravity-splash'
 New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
 
@@ -45,7 +46,7 @@ try {
     'VERSION', 'CHANGELOG.md', 'README.md',
     'splash-config.default.json', 'config.schema.json', 'bundle-manifest.json',
     '一键安装.bat', '一键卸载.bat',
-    'AntigravitySplash.exe', 'AntigravitySplashMcp.exe'
+    'AntigravitySplash.exe', 'AntigravitySplashMcp.exe', 'WebView2Loader.dll'
   )
   foreach ($f in $topFiles) {
     $src = Join-Path $rootDir $f

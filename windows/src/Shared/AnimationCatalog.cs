@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 
@@ -10,6 +11,33 @@ namespace AntigravitySplashLauncher
 {
     internal sealed class AnimationInfo
     {
+        public string Fingerprint()
+        {
+            try { return ComputeFingerprint(); }
+            catch (IOException) { return ""; }
+            catch (UnauthorizedAccessException) { return ""; }
+        }
+
+        private string ComputeFingerprint()
+        {
+            using (var sha = SHA256.Create())
+            {
+                var files = new List<string>(AnimationCatalog.SafePackageFiles(DirPath));
+                files.Sort(StringComparer.Ordinal);
+                foreach (string file in files)
+                {
+                    if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0) continue;
+                    var name = Encoding.UTF8.GetBytes(file.Substring(DirPath.Length) + "\0");
+                    sha.TransformBlock(name, 0, name.Length, name, 0);
+                    byte[] digest;
+                    using (var content = File.OpenRead(file))
+                    using (var item = SHA256.Create()) digest = item.ComputeHash(content);
+                    sha.TransformBlock(digest, 0, digest.Length, digest, 0);
+                }
+                sha.TransformFinalBlock(new byte[0], 0, 0);
+                return BitConverter.ToString(sha.Hash).Replace("-", "").ToLowerInvariant();
+            }
+        }
         public string Id = "";
         public string DirPath = "";
         public string Source = "builtin"; // builtin | user
@@ -123,7 +151,7 @@ namespace AntigravitySplashLauncher
             try
             {
                 long total = 0;
-                foreach (var file in Directory.GetFiles(dirPath, "*", SearchOption.AllDirectories))
+                foreach (var file in SafePackageFiles(dirPath))
                 {
                     try { total += new FileInfo(file).Length; } catch { }
                 }
@@ -138,10 +166,14 @@ namespace AntigravitySplashLauncher
                     info.Warnings.Add("Directory size exceeds 5MB recommendation");
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                info.InvalidReason = "Unsafe or unreadable package: " + ex.Message;
+                return info;
+            }
 
-            string manifestPath = Path.Combine(dirPath, "manifest.json");
-            if (!File.Exists(manifestPath))
+            string manifestPath;
+            if (!TryResolveSafeRelative(dirPath, "manifest.json", out manifestPath) || !File.Exists(manifestPath) || new FileInfo(manifestPath).Length > 10 * 1024 * 1024)
             {
                 info.InvalidReason = "Missing manifest.json";
                 return info;
@@ -220,19 +252,27 @@ namespace AntigravitySplashLauncher
             }
             info.Version = ver;
 
-            // minRuntime
+            object minimum;
             string minRt = GetStr(manifest, "minRuntime", "");
-            if (!string.IsNullOrWhiteSpace(minRt) && CompareSemVer(minRt, Paths.AppVersion) > 0)
+            if (manifest.TryGetValue("minRuntime", out minimum) && minimum != null &&
+                (!(minimum is string) || (minRt != "" && (!SemVer.IsMatch(minRt.Trim()) ||
+                 CompareSemVer(minRt, Paths.AppVersion) > 0))))
             {
-                info.InvalidReason = "Requires runtime >= " + minRt + " (current: " + Paths.AppVersion + ")";
+                info.InvalidReason = "Incompatible minRuntime";
                 return info;
             }
 
             // entry, styles, thumbnail relative path checks
+            object entryValue;
+            if (manifest.TryGetValue("entry", out entryValue) && entryValue != null && !(entryValue is string))
+            {
+                info.InvalidReason = "Entry must be a relative path";
+                return info;
+            }
             string entry = GetStr(manifest, "entry", "animation.js");
             if (string.IsNullOrWhiteSpace(entry)) entry = "animation.js";
             string entryFull;
-            if (!TryResolveSafeRelative(dirPath, entry, out entryFull) || !File.Exists(entryFull))
+            if (!TryResolveSafeRelative(dirPath, entry, out entryFull) || !File.Exists(entryFull) || new FileInfo(entryFull).Length == 0 || new FileInfo(entryFull).Length > 10 * 1024 * 1024)
             {
                 info.InvalidReason = "Entry file missing or unsafe path: " + entry;
                 return info;
@@ -252,7 +292,7 @@ namespace AntigravitySplashLauncher
                 {
                     var stStr = st as string;
                     string stFull;
-                    if (string.IsNullOrWhiteSpace(stStr) || !TryResolveSafeRelative(dirPath, stStr, out stFull) || !File.Exists(stFull))
+                    if (string.IsNullOrWhiteSpace(stStr) || !TryResolveSafeRelative(dirPath, stStr, out stFull) || !File.Exists(stFull) || new FileInfo(stFull).Length == 0 || new FileInfo(stFull).Length > 10 * 1024 * 1024)
                     {
                         info.InvalidReason = "Style file missing or unsafe path: " + stStr;
                         return info;
@@ -260,11 +300,12 @@ namespace AntigravitySplashLauncher
                 }
             }
 
+            object thumbValue;
             string thumb = GetStr(manifest, "thumbnail", "");
-            if (!string.IsNullOrWhiteSpace(thumb))
+            if (manifest.TryGetValue("thumbnail", out thumbValue) && thumbValue != null)
             {
                 string thumbFull;
-                if (!TryResolveSafeRelative(dirPath, thumb, out thumbFull) || !File.Exists(thumbFull))
+                if (!TryResolveSafeRelative(dirPath, thumb, out thumbFull) || !File.Exists(thumbFull) || new FileInfo(thumbFull).Length == 0)
                 {
                     info.InvalidReason = "Thumbnail missing or unsafe path: " + thumb;
                     return info;
@@ -293,7 +334,8 @@ namespace AntigravitySplashLauncher
             foreach (var m in modesList)
             {
                 var ms = m as string;
-                if (!string.IsNullOrEmpty(ms)) info.Modes.Add(ms);
+                if (ms == null) { info.InvalidReason = "Modes must be strings"; return info; }
+                info.Modes.Add(ms);
             }
             if (!info.Modes.Contains("full"))
             {
@@ -356,6 +398,11 @@ namespace AntigravitySplashLauncher
             info.TimingsSchema = timingsSchema;
 
             var paramsSchema = GetDict(manifest, "params");
+            if (manifest.ContainsKey("params") && manifest["params"] != null && paramsSchema == null)
+            {
+                info.InvalidReason = "Invalid params schema";
+                return info;
+            }
             if (paramsSchema != null)
             {
                 if (!SchemaValidator.ValidateSchemaDefinition(paramsSchema, out schemaErr))
@@ -366,8 +413,26 @@ namespace AntigravitySplashLauncher
                 info.ParamsSchema = paramsSchema;
             }
 
+            var ui = GetDict(manifest, "ui");
+            if (ui != null && ui.ContainsKey("skipBehavior"))
+            {
+                var behavior = ui["skipBehavior"] as string;
+                if (behavior != "anywhere" && behavior != "buttonOnly")
+                {
+                    info.InvalidReason = "Invalid ui.skipBehavior";
+                    return info;
+                }
+            }
             info.Valid = true;
             return info;
+        }
+
+        public const string DefaultId = "gemini-hello";
+        public const string OfflineId = "pulse-dots";
+
+        public static AnimationInfo OfflineFallback(List<AnimationInfo> catalog)
+        {
+            return catalog.Find(a => a.Valid && a.Id == OfflineId && a.Source == "builtin");
         }
 
         public static AnimationInfo SelectAnimation(
@@ -390,9 +455,7 @@ namespace AntigravitySplashLauncher
                 }
             }
 
-            AnimationInfo fallback = byId.ContainsKey("gemini-hello")
-                ? byId["gemini-hello"]
-                : (byId.ContainsKey("pulse-dots") ? byId["pulse-dots"] : (valid.Count > 0 ? valid[0] : null));
+            AnimationInfo fallback = byId.ContainsKey(DefaultId) ? byId[DefaultId] : OfflineFallback(catalog) ?? (valid.Count > 0 ? valid[0] : null);
             if (valid.Count == 0) return null;
 
             // CLI --animation <id> overrides everything
@@ -523,22 +586,57 @@ namespace AntigravitySplashLauncher
             catch { }
         }
 
-        private static bool TryResolveSafeRelative(string baseDir, string relPath, out string fullPath)
+        internal static IEnumerable<string> SafePackageFiles(string root)
+        {
+            if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("Package directory is a reparse point.");
+            var pending = new Stack<string>();
+            pending.Push(root);
+            while (pending.Count > 0)
+            {
+                foreach (string item in Directory.EnumerateFileSystemEntries(pending.Pop()))
+                {
+                    var attributes = File.GetAttributes(item);
+                    if ((attributes & FileAttributes.ReparsePoint) != 0)
+                        throw new IOException("Package contains a reparse point.");
+                    if ((attributes & FileAttributes.Directory) != 0) pending.Push(item);
+                    else yield return item;
+                }
+            }
+        }
+
+        internal static bool TryResolveSafeRelative(string baseDir, string relPath, out string fullPath)
         {
             fullPath = null;
             if (string.IsNullOrWhiteSpace(relPath)) return false;
-            if (Path.IsPathRooted(relPath) || relPath.Contains("..")) return false;
+            if (Path.IsPathRooted(relPath) || relPath.Contains("\\") || relPath.Contains(":") ||
+                Array.IndexOf(relPath.Split('/'), "..") >= 0) return false;
             try
             {
                 string normBase = Path.GetFullPath(baseDir).TrimEnd('\\', '/') + Path.DirectorySeparatorChar;
                 string candidate = Path.GetFullPath(Path.Combine(baseDir, relPath.Replace('/', Path.DirectorySeparatorChar)));
                 if (!candidate.StartsWith(normBase, StringComparison.OrdinalIgnoreCase)) return false;
+                if (HasReparsePoint(baseDir, candidate)) return false;
                 fullPath = candidate;
                 return true;
             }
             catch
             {
                 return false;
+            }
+        }
+
+        private static bool HasReparsePoint(string root, string file)
+        {
+            string boundary = Path.GetFullPath(root).TrimEnd('\\', '/');
+            string current = file;
+            while (true)
+            {
+                if ((File.Exists(current) || Directory.Exists(current)) &&
+                    (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) return true;
+                if (string.Equals(current, boundary, StringComparison.OrdinalIgnoreCase)) return false;
+                current = Path.GetDirectoryName(current);
+                if (string.IsNullOrEmpty(current)) return true;
             }
         }
 
@@ -558,6 +656,8 @@ namespace AntigravitySplashLauncher
             return false;
         }
 
+        private static readonly Regex SemVer = new Regex(@"^v?(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$");
+
         private static int CompareSemVer(string a, string b)
         {
             int[] pa = ParseSemVer(a);
@@ -573,7 +673,7 @@ namespace AntigravitySplashLauncher
         {
             int[] res = { 0, 0, 0 };
             if (string.IsNullOrWhiteSpace(v)) return res;
-            string core = v.Trim().Split('-')[0];
+            string core = v.Trim().TrimStart('v').Split('-', '+')[0];
             string[] parts = core.Split('.');
             for (int i = 0; i < Math.Min(3, parts.Length); i++)
             {

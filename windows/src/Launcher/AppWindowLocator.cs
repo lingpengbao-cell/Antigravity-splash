@@ -59,32 +59,31 @@ namespace AntigravitySplashLauncher
         }
 
         // W7: Match full executable path using QueryFullProcessImageName rather than process name only
-        public static bool IsAntigravityRunning(string targetExePath)
+        public static bool IsAntigravityRunning(string targetExePath, DateTime launchedAfterUtc)
         {
             string normalizedTarget = Paths.NormalizeFullPath(targetExePath);
             if (string.IsNullOrEmpty(normalizedTarget)) return false;
 
-            int myPid = Process.GetCurrentProcess().Id;
             try
             {
-                var procs = Process.GetProcesses();
-                foreach (var p in procs)
+                var procs = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(normalizedTarget));
+                try
                 {
-                    try
+                    foreach (var process in procs)
                     {
-                        if (p.Id == myPid) continue;
-                        string imgPath = GetProcessImagePath((uint)p.Id);
-                        if (!string.IsNullOrEmpty(imgPath) &&
-                            string.Equals(imgPath, normalizedTarget, StringComparison.OrdinalIgnoreCase))
+                        try
                         {
-                            return true;
+                            if (process.StartTime.ToUniversalTime() >= launchedAfterUtc) continue;
+                            string imagePath = GetProcessImagePath((uint)process.Id);
+                            if (string.Equals(imagePath, normalizedTarget, StringComparison.OrdinalIgnoreCase)) return true;
                         }
+                        catch (InvalidOperationException) { }
+                        catch (System.ComponentModel.Win32Exception) { }
                     }
-                    catch { }
-                    finally
-                    {
-                        try { p.Dispose(); } catch { }
-                    }
+                }
+                finally
+                {
+                    foreach (var process in procs) process.Dispose();
                 }
             }
             catch (Exception ex)
@@ -135,14 +134,6 @@ namespace AntigravitySplashLauncher
             }, IntPtr.Zero);
 
             return best;
-        }
-
-        public static bool IsWindowStillValidMain(IntPtr hWnd)
-        {
-            if (hWnd == IntPtr.Zero || !NativeMethods.IsWindow(hWnd)) return false;
-            uint pid;
-            NativeMethods.GetWindowThreadProcessId(hWnd, out pid);
-            return InspectCandidateWindow(hWnd, pid) != null;
         }
 
         public static AppWindowInfo InspectWindow(IntPtr hWnd)

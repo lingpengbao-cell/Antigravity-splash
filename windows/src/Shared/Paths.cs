@@ -8,7 +8,7 @@ namespace AntigravitySplashLauncher
     {
         public static readonly string RuntimeDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\', '/');
 
-        public static readonly string DataDir = Path.Combine(
+        public static readonly string DataDir = Environment.GetEnvironmentVariable("AG_SPLASH_DATA_DIR") ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "AntigravitySplash");
 
@@ -136,17 +136,17 @@ namespace AntigravitySplashLauncher
                             return info.InformationalVersion;
                     }
                     var ver = asm.GetName().Version;
-                    if (ver != null)
+                    if (ver != null && ver.Major > 0)
                         return string.Format("{0}.{1}.{2}", ver.Major, ver.Minor, ver.Build);
                 }
                 catch { }
-                return "3.0.4";
+                return "3.1.0";
             }
         }
 
         public static string ResolveAntigravityExe(string configuredPath)
         {
-            if (!string.IsNullOrEmpty(configuredPath) && File.Exists(configuredPath))
+            if (!string.IsNullOrWhiteSpace(configuredPath))
             {
                 return NormalizeFullPath(configuredPath);
             }

@@ -1,0 +1,433 @@
+{
+  "version": 1,
+  "tools": [
+    {
+      "name": "open_splash_manager",
+      "title": "开机动画",
+      "description": "打开 Antigravity 开机动画管理面板。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tab": {
+            "type": "string",
+            "enum": [
+              "overview",
+              "stats",
+              "animations",
+              "settings",
+              "maintenance"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "_meta": {
+        "ui": {
+          "resourceUri": "ui://antigravity-splash/manager.html"
+        },
+        "com.google.antigravity/ui": {
+          "entrypoints": [
+            {
+              "type": "aux_pane",
+              "title": "开机动画"
+            },
+            {
+              "type": "global",
+              "title": "开机动画"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "splash_get_overview",
+      "title": "获取开机动画概览",
+      "description": "获取总开关、版本、当前动画、播放模式、主题、最近一次启动结果和快捷方式状态。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "model",
+            "app"
+          ]
+        }
+      }
+    },
+    {
+      "name": "splash_get_stats",
+      "title": "获取冷启动统计",
+      "description": "获取冷启动历史记录、耗时统计汇总和自动优化建议。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "animationId": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "model",
+            "app"
+          ]
+        }
+      }
+    },
+    {
+      "name": "splash_get_config",
+      "title": "获取配置",
+      "description": "获取生效配置、用户配置、默认配置，可选附带 config.schema.json。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "includeSchema": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "model",
+            "app"
+          ]
+        }
+      }
+    },
+    {
+      "name": "splash_update_config",
+      "title": "更新配置",
+      "description": "使用 JSON Merge Patch 校验并原子更新配置，有错误时整体不写入。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "patch": {
+            "type": "object"
+          },
+          "dryRun": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "patch"
+        ]
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "model",
+            "app"
+          ]
+        }
+      }
+    },
+    {
+      "name": "splash_reset_config",
+      "title": "重置配置",
+      "description": "将指定配置节恢复为默认值。显式传入 section=all 可重置全部。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "section": {
+            "type": "string",
+            "description": "app, window, playback, readiness, theme, animation, runtimeTimings, stats, debug 或 all"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "section"
+        ]
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        }
+      }
+    },
+    {
+      "name": "splash_list_animations",
+      "title": "列出动画库",
+      "description": "扫描内置与用户动画，返回元数据、校验状态、检查结果、参数结构和当前覆盖值。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "includeThumbnails": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "model",
+            "app"
+          ]
+        }
+      }
+    },
+    {
+      "name": "splash_set_animation",
+      "title": "切换动画或轮换模式",
+      "description": "修改动画选择方式（fixed/random/sequence/daily）、当前动画和候选池。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "selection": {
+            "type": "string",
+            "enum": [
+              "fixed",
+              "random",
+              "sequence",
+              "daily"
+            ]
+          },
+          "active": {
+            "type": "string"
+          },
+          "pool": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "model",
+            "app"
+          ]
+        }
+      }
+    },
+    {
+      "name": "splash_set_animation_overrides",
+      "title": "修改动画参数或时长",
+      "description": "修改指定动画的参数或时长覆盖值，或重置该动画的全部覆盖值。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "timings": {
+            "type": "object"
+          },
+          "params": {
+            "type": "object"
+          },
+          "reset": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id"
+        ]
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "model",
+            "app"
+          ]
+        }
+      }
+    },
+    {
+      "name": "splash_preview",
+      "title": "预览开机动画",
+      "description": "在后台启动启动器预览动画（不等待结束），若已有预览在播放则拒绝。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "animation": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{1,40}$"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "full",
+              "compact",
+              "minimal"
+            ]
+          },
+          "theme": {
+            "type": "string",
+            "enum": [
+              "light",
+              "dark"
+            ]
+          },
+          "window": {
+            "type": "string",
+            "enum": [
+              "matchApp",
+              "fullscreen"
+            ]
+          },
+          "simulateReadyMs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 120000
+          },
+          "rate": {
+            "type": "number",
+            "minimum": 0.051,
+            "maximum": 10
+          },
+          "debug": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "model",
+            "app"
+          ]
+        }
+      }
+    },
+    {
+      "name": "splash_repair_shortcuts",
+      "title": "修复快捷方式",
+      "description": "修复 Windows 启动快捷方式，或重新加载 macOS 启动监听代理。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        }
+      }
+    },
+    {
+      "name": "splash_open_folder",
+      "title": "打开相关目录",
+      "description": "在资源管理器中打开 data、logs、animations 或 runtime 目录。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "string",
+            "enum": [
+              "data",
+              "logs",
+              "animations",
+              "runtime"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "model",
+            "app"
+          ]
+        }
+      }
+    },
+    {
+      "name": "splash_export_diagnostics",
+      "title": "导出诊断包",
+      "description": "打包配置、状态、日志、动画列表与系统信息（不含 WebView2 缓存）到 zip 文件。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "redact": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        }
+      }
+    },
+    {
+      "name": "splash_uninstall",
+      "title": "一键卸载",
+      "description": "经管理面板二次确认后执行卸载。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "confirm": {
+            "type": "boolean"
+          },
+          "keepUserData": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "confirm"
+        ]
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        }
+      }
+    },
+    {
+      "name": "splash_reset_quarantine",
+      "title": "重置动画隔离",
+      "description": "清除指定动画包的失败记录，下次启动时可再次尝试。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{1,40}$"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        }
+      }
+    }
+  ]
+}

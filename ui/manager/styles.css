@@ -247,3 +247,15 @@ details.adv-details > summary { cursor: pointer; font-weight: 600; color: var(--
 .settings-hint { font-size: 12px; color: var(--fg-2); }
 .chk-row { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--fg-1); cursor: pointer; user-select: none; }
 .uninstall-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-top: 8px; }
+
+.diagnostic-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  list-style: none;
+  padding: 0;
+}
+
+#mt-diag-path {
+  overflow-wrap: anywhere;
+}
