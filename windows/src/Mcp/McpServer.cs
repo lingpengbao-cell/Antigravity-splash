@@ -971,35 +971,6 @@ namespace AntigravitySplashLauncher
             return Paths.AppVersion;
         }
 
-        private static string DetectWebView2Version()
-        {
-            string[] paths = {
-                @"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
-                @"SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
-            };
-            foreach (var hive in new[] { Registry.LocalMachine, Registry.CurrentUser })
-            {
-                foreach (var p in paths)
-                {
-                    try
-                    {
-                        using (var k = hive.OpenSubKey(p))
-                        {
-                            string pv = k != null ? k.GetValue("pv") as string : null;
-                            if (!string.IsNullOrEmpty(pv)) return pv;
-                        }
-                    }
-                    catch { }
-                }
-            }
-            return "unknown";
-        }
-
-        private static void CopyIfExists(string src, string dst)
-        {
-            try { if (File.Exists(src)) File.Copy(src, dst, true); } catch { }
-        }
-
         private static Dictionary<string, object> GetDict(Dictionary<string, object> d, string key)
         {
             object o;

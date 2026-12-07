@@ -146,7 +146,15 @@ mv -f "${AGENT_TMP}" "${AGENT_PLIST}"
 
 GUI_DOMAIN="gui/$(id -u)"
 launchctl bootout "${GUI_DOMAIN}/${AGENT_LABEL}" >/dev/null 2>&1 || launchctl unload "${AGENT_PLIST}" >/dev/null 2>&1 || true
-if ! launchctl bootstrap "${GUI_DOMAIN}" "${AGENT_PLIST}" >/dev/null 2>&1; then
+AGENT_BOOTSTRAPPED=false
+for _ in 1 2 3 4 5; do
+  if launchctl bootstrap "${GUI_DOMAIN}" "${AGENT_PLIST}" >/dev/null 2>&1; then
+    AGENT_BOOTSTRAPPED=true
+    break
+  fi
+  sleep 0.3
+done
+if [ "${AGENT_BOOTSTRAPPED}" != true ]; then
   launchctl load -w "${AGENT_PLIST}"
 fi
 echo "LaunchAgent 已启用：${AGENT_PLIST}"
