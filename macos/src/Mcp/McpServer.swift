@@ -380,9 +380,17 @@ func handleToolCall(_ params: [String: Any]) -> [String: Any] {
 struct McpServerMain {
     static func main() {
         let args = CommandLine.arguments
-        if args.count == 4 && args[1] == "--swap-install" {
-            if renamex_np(args[2], args[3], UInt32(RENAME_SWAP)) != 0 {
-                FileHandle.standardError.write(Data("Could not activate staged application: \(String(cString: strerror(errno)))\n".utf8))
+        if args.count == 4 && args[1] == "--activate-install" {
+            if renamex_np(args[2], args[3], UInt32(RENAME_EXCL)) == 0 { return }
+            if errno == EEXIST && renamex_np(args[2], args[3], UInt32(RENAME_SWAP)) == 0 { return }
+            FileHandle.standardError.write(Data("Could not activate staged installation: \(String(cString: strerror(errno)))\n".utf8))
+            exit(1)
+        }
+        if args.count == 3 && args[1] == "--import-bundled-config" {
+            do {
+                try SplashConfig.importBundledConfiguration(from: URL(fileURLWithPath: args[2]))
+            } catch {
+                FileHandle.standardError.write(Data("Could not migrate bundled configuration: \(error.localizedDescription)\n".utf8))
                 exit(1)
             }
             return

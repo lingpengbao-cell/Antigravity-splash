@@ -38,6 +38,8 @@ jobs:
           python3 tools/test-contracts.py --mcp "$RUNNER_TEMP/AntigravitySplash.app/Contents/MacOS/AntigravitySplashMcp" --state-worker "$RUNNER_TEMP/state-worker"
       - name: Check hung diagnostics ZIP process
         run: python3 tools/test-contracts.py --mcp "$RUNNER_TEMP/AntigravitySplash.app/Contents/MacOS/AntigravitySplashMcp" --check-zip-timeout
+      - name: Check staged installation and legacy configuration import
+        run: python3 tools/test-macos-install.py "$RUNNER_TEMP/AntigravitySplash.app"
 
   windows:
     runs-on: windows-2022

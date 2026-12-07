@@ -4,7 +4,6 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 DATA_DIR="${HOME}/Library/Application Support/AntigravitySplash"
-USER_CFG="${DATA_DIR}/splash-config.json"
 AGENT_LABEL="local.antigravity.splash-agent"
 AGENT_DIR="${HOME}/Library/LaunchAgents"
 AGENT_PLIST="${AGENT_DIR}/${AGENT_LABEL}.plist"
@@ -52,7 +51,26 @@ fi
 INSTALL_PARENT="$(dirname "${APP_DEST}")"
 mkdir -p "${INSTALL_PARENT}"
 TEMP_INSTALL="$(mktemp -d "${INSTALL_PARENT}/.splash-install.XXXXXX")"
-trap 'rm -rf "${TEMP_INSTALL}"' EXIT
+TEMP_PLUGIN=""
+INSTALL_INFO_TMP=""
+AGENT_TMP=""
+TMP_DOCK=""
+cleanup() {
+  rm -rf "${TEMP_INSTALL}"
+  if [ -n "${TEMP_PLUGIN}" ]; then rm -rf "${TEMP_PLUGIN}"; fi
+  for file in "${INSTALL_INFO_TMP}" "${AGENT_TMP}" "${TMP_DOCK}"; do
+    if [ -n "${file}" ]; then rm -f "${file}"; fi
+  done
+}
+trap cleanup EXIT
+
+activate_staged_directory() {
+  local executable="$1" staged="$2" destination="$3" identity
+  identity="$(stat -f '%d:%i' "${staged}")"
+  "${executable}" --activate-install "${staged}" "${destination}" </dev/null
+  test "$(stat -f '%d:%i' "${destination}")" = "${identity}"
+}
+
 STAGED_APP="${TEMP_INSTALL}/AntigravitySplash.app"
 if [ "${USE_PREBUILT}" = true ]; then
   echo "==> [1/5] 暂存预编译启动器 v${VERSION}"
@@ -70,58 +88,36 @@ for resource in config.schema.json splash-config.default.json mcp-contract.json 
   test -s "${STAGED_APP}/Contents/Resources/${resource}"
 done
 codesign --verify --deep --strict "${STAGED_APP}"
-if [ -f "${OLD_BUNDLE_CFG}" ] && [ ! -f "${USER_CFG}" ]; then
-  (
-    LEGACY_TMP="$(mktemp "${DATA_DIR}/.legacy-config.XXXXXX")"
-    trap 'rm -f "${LEGACY_TMP}"' EXIT
-    cp "${OLD_BUNDLE_CFG}" "${LEGACY_TMP}"
-    # Install the complete snapshot only if another process has not created a config.
-    ln "${LEGACY_TMP}" "${USER_CFG}" 2>/dev/null || test -f "${USER_CFG}"
-  )
-fi
 xattr -dr com.apple.quarantine "${STAGED_APP}" >/dev/null 2>&1 || true
-if [ -d "${APP_DEST}" ]; then
-  "${STAGED_APP}/Contents/MacOS/AntigravitySplashMcp" --swap-install "${STAGED_APP}" "${APP_DEST}"
-else
-  mv "${STAGED_APP}" "${APP_DEST}"
-fi
-rm -rf "${TEMP_INSTALL}"
-trap - EXIT
+STAGED_MCP="${STAGED_APP}/Contents/MacOS/AntigravitySplashMcp"
+MCP_BIN="${APP_DEST}/Contents/MacOS/AntigravitySplashMcp"
 
-echo "==> [2/5] 写入安装元数据..."
+# Stage every launch entry before activating the application at its permanent path.
+PLUGIN_SRC="${ROOT_DIR}/plugin"
+PLUGIN_PARENT="${HOME}/.gemini/config/plugins"
+PLUGIN_DEST="${PLUGIN_PARENT}/antigravity-splash"
+if [ -d "${PLUGIN_SRC}" ]; then
+  mkdir -p "${PLUGIN_PARENT}"
+  TEMP_PLUGIN="$(mktemp -d "${PLUGIN_PARENT}/.splash-plugin.XXXXXX")"
+  STAGED_PLUGIN="${TEMP_PLUGIN}/antigravity-splash"
+  ditto "${PLUGIN_SRC}" "${STAGED_PLUGIN}"
+  /usr/bin/plutil -replace mcpServers.splash.command -string "${MCP_BIN}" \
+    -o "${STAGED_PLUGIN}/mcp_config.json" "${STAGED_PLUGIN}/mcp_config.template.json"
+  rm -f "${STAGED_PLUGIN}/mcp_config.template.json"
+fi
+test ! -d "${DATA_DIR}/install-info.json"
 INSTALLED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 INSTALL_INFO_TMP="$(mktemp "${DATA_DIR}/.install-info.XXXXXX")"
-trap 'rm -f "${INSTALL_INFO_TMP}"' EXIT
 /usr/bin/plutil -create xml1 "${INSTALL_INFO_TMP}"
 /usr/bin/plutil -insert sourceDir -string "${ROOT_DIR}" "${INSTALL_INFO_TMP}"
 /usr/bin/plutil -insert runtimeDir -string "${APP_DEST}" "${INSTALL_INFO_TMP}"
 /usr/bin/plutil -insert version -string "${VERSION}" "${INSTALL_INFO_TMP}"
 /usr/bin/plutil -insert installedAt -string "${INSTALLED_AT}" "${INSTALL_INFO_TMP}"
 /usr/bin/plutil -convert json "${INSTALL_INFO_TMP}"
-mv -f "${INSTALL_INFO_TMP}" "${DATA_DIR}/install-info.json"
-trap - EXIT
-
-echo "==> [3/5] 部署 Antigravity 插件与 MCP 配置..."
-PLUGIN_SRC="${ROOT_DIR}/plugin"
-PLUGIN_DEST="${HOME}/.gemini/config/plugins/antigravity-splash"
-if [ -d "${PLUGIN_SRC}" ]; then
-  mkdir -p "${HOME}/.gemini/config/plugins"
-  rm -rf "${PLUGIN_DEST}"
-  cp -R "${PLUGIN_SRC}" "${PLUGIN_DEST}"
-  MCP_BIN="${APP_DEST}/Contents/MacOS/AntigravitySplashMcp"
-  if [ -f "${PLUGIN_DEST}/mcp_config.template.json" ]; then
-    /usr/bin/plutil -replace mcpServers.splash.command -string "${MCP_BIN}" \
-      -o "${PLUGIN_DEST}/mcp_config.json" "${PLUGIN_DEST}/mcp_config.template.json"
-    rm -f "${PLUGIN_DEST}/mcp_config.template.json"
-  fi
-  echo "插件与 MCP 配置已部署：${PLUGIN_DEST}"
-fi
-
-echo "==> [4/5] 注册并启动单图标冷启动监听代理 (${AGENT_LABEL})..."
 AGENT_BIN="${APP_DEST}/Contents/MacOS/AntigravitySplashAgent"
 mkdir -p "${AGENT_DIR}"
+test ! -d "${AGENT_PLIST}"
 AGENT_TMP="$(mktemp "${AGENT_DIR}/.splash-agent.XXXXXX")"
-trap 'rm -f "${AGENT_TMP}"' EXIT
 /usr/bin/plutil -create xml1 "${AGENT_TMP}"
 /usr/bin/plutil -insert Label -string "${AGENT_LABEL}" "${AGENT_TMP}"
 /usr/bin/plutil -insert ProgramArguments -array "${AGENT_TMP}"
@@ -130,8 +126,23 @@ trap 'rm -f "${AGENT_TMP}"' EXIT
 /usr/bin/plutil -insert KeepAlive -bool true "${AGENT_TMP}"
 /usr/bin/plutil -insert LimitLoadToSessionType -string Aqua "${AGENT_TMP}"
 /usr/bin/plutil -insert ProcessType -string Interactive "${AGENT_TMP}"
+
+if [ -f "${OLD_BUNDLE_CFG}" ]; then
+  AG_SPLASH_DATA_DIR="${DATA_DIR}" "${STAGED_MCP}" --import-bundled-config "${OLD_BUNDLE_CFG}" </dev/null
+fi
+activate_staged_directory "${STAGED_MCP}" "${STAGED_APP}" "${APP_DEST}"
+
+echo "==> [2/5] 写入安装元数据..."
+mv -f "${INSTALL_INFO_TMP}" "${DATA_DIR}/install-info.json"
+
+echo "==> [3/5] 部署 Antigravity 插件与 MCP 配置..."
+if [ -n "${TEMP_PLUGIN}" ]; then
+  activate_staged_directory "${MCP_BIN}" "${STAGED_PLUGIN}" "${PLUGIN_DEST}"
+  echo "插件与 MCP 配置已部署：${PLUGIN_DEST}"
+fi
+
+echo "==> [4/5] 注册并启动单图标冷启动监听代理 (${AGENT_LABEL})..."
 mv -f "${AGENT_TMP}" "${AGENT_PLIST}"
-trap - EXIT
 
 GUI_DOMAIN="gui/$(id -u)"
 launchctl bootout "${GUI_DOMAIN}/${AGENT_LABEL}" >/dev/null 2>&1 || launchctl unload "${AGENT_PLIST}" >/dev/null 2>&1 || true
@@ -148,7 +159,6 @@ else
   [ -d "${AG_APP}" ] || AG_APP="${HOME}/Applications/Antigravity.app"
   if [ -d "${AG_APP}" ] && command -v python3 >/dev/null 2>&1; then
     TMP_DOCK="$(mktemp /tmp/ag-dock.XXXXXX.plist)"
-    trap 'rm -f "${TMP_DOCK}"' EXIT
     if defaults export com.apple.dock "${TMP_DOCK}" 2>/dev/null; then
       MIGRATED="$(python3 - "${TMP_DOCK}" "${AG_APP}" <<'PY'
 import plistlib, sys
@@ -214,8 +224,6 @@ PY
         echo "程序坞中未检测到旧版 AntigravitySplash.app 固定项，无需迁移。"
       fi
     fi
-    rm -f "${TMP_DOCK}"
-    trap - EXIT
   else
     echo "提示：请手动从程序坞移除 AntigravitySplash.app，并固定原版 Antigravity.app。"
   fi

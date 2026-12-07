@@ -72,21 +72,34 @@ struct SplashConfig {
     }
 
     private static func readCurrent() throws -> (values: [String: Any], version: Int, exists: Bool) {
-        let root: [String: Any]
+        let data: Data
         do {
-            let data = try Data(contentsOf: SplashPaths.userConfigURL)
-            guard let values = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                throw CocoaError(.fileReadCorruptFile)
-            }
-            root = values
+            data = try Data(contentsOf: SplashPaths.userConfigURL)
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             return (defaults(), 3, false)
         }
+        let config = try decodeConfiguration(data)
+        return (config.values, config.version, true)
+    }
+
+    private static func decodeConfiguration(_ data: Data) throws -> (values: [String: Any], version: Int) {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
         let version = (root["configVersion"] as? NSNumber)?.intValue ?? 1
         if version > 3 { throw CocoaError(.fileReadUnknown) }
-        if version < 2 { return (convertV2ToV3(convertV1ToV2(root)), version, true) }
-        if version == 2 { return (convertV2ToV3(root), version, true) }
-        return (root, version, true)
+        if version < 2 { return (convertV2ToV3(convertV1ToV2(root)), version) }
+        if version == 2 { return (convertV2ToV3(root), version) }
+        return (root, version)
+    }
+
+    static func importBundledConfiguration(from url: URL) throws {
+        try withFileLock(SplashPaths.configLockURL) {
+            guard !FileManager.default.fileExists(atPath: SplashPaths.userConfigURL.path) else { return }
+            let original = try Data(contentsOf: url)
+            let config = try decodeConfiguration(original)
+            try commit(config.values, previousVersion: config.version, bundledOriginal: original)
+        }
     }
 
     static func defaults() -> [String: Any] {
@@ -109,11 +122,12 @@ struct SplashConfig {
         return cfg
     }
 
-    private static func commit(_ values: [String: Any], previousVersion: Int, section: String? = nil) throws {
+    private static func commit(_ values: [String: Any], previousVersion: Int, section: String? = nil,
+                               bundledOriginal: Data? = nil) throws {
         let url = SplashPaths.userConfigURL
         let original: Data?
         do { original = try Data(contentsOf: url) }
-        catch let error as CocoaError where error.code == .fileReadNoSuchFile { original = nil }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile { original = bundledOriginal }
         let data: Data
         if let original = original, previousVersion == 3, let section = section, let value = values[section] {
             let replacement = try JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys])
