@@ -85,6 +85,7 @@ try {
     $env:AG_SPLASH_DATA_DIR = $scratch
     $signal = Join-Path $scratch 'worker.log'
     $worker = Start-Process -FilePath $StateWorker -ArgumentList 'install-state-race' -NoNewWindow -PassThru -RedirectStandardOutput $signal
+    $null = $worker.Handle
     $deadline = [Diagnostics.Stopwatch]::StartNew()
     do {
       if ($worker.HasExited -or $deadline.ElapsedMilliseconds -gt 10000) { throw 'Native state worker never acquired its lock' }

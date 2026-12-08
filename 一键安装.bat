@@ -31,7 +31,10 @@ if "%ERR%"=="0" (
   echo ==================================================
   echo.
   powershell -NoProfile -ExecutionPolicy Bypass -Command ^
-    "$splashExe = Join-Path $env:LOCALAPPDATA 'AntigravitySplash\app\AntigravitySplash.exe';" ^
+    "$dataDir = Join-Path $env:LOCALAPPDATA 'AntigravitySplash';" ^
+    "$splashExe = Join-Path $dataDir 'app\AntigravitySplash.exe';" ^
+    "$infoPath = Join-Path $dataDir 'install-info.json';" ^
+    "if (Test-Path -LiteralPath $infoPath) { try { $rt = (Get-Content -LiteralPath $infoPath -Raw -Encoding UTF8 | ConvertFrom-Json).runtimeDir; if ($rt) { $cand = Join-Path $rt 'AntigravitySplash.exe'; if (Test-Path -LiteralPath $cand) { $splashExe = $cand } } } catch {} }" ^
     "$procs = @(Get-Process -Name 'Antigravity' -ErrorAction SilentlyContinue);" ^
     "if ($procs.Count -gt 0) {" ^
     "  $ans = Read-Host '检测到 Antigravity 正在运行，需重启才能加载最新版本。是否立即重启？[y/N，默认 N]';" ^

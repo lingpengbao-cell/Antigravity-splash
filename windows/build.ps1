@@ -6,8 +6,8 @@
 #>
 [CmdletBinding()]
 param(
-  [string]$OutExe = (Join-Path (Split-Path -Parent $PSScriptRoot) 'AntigravitySplash.exe'),
-  [string]$OutMcpExe = (Join-Path (Split-Path -Parent $PSScriptRoot) 'AntigravitySplashMcp.exe'),
+  [string]$OutExe = '',
+  [string]$OutMcpExe = '',
   [switch]$LauncherOnly,
   [switch]$McpOnly
 )
@@ -16,6 +16,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $rootDir = Split-Path -Parent $PSScriptRoot
+if ([string]::IsNullOrWhiteSpace($OutExe)) { $OutExe = Join-Path $rootDir 'AntigravitySplash.exe' }
+if ([string]::IsNullOrWhiteSpace($OutMcpExe)) { $OutMcpExe = Join-Path $rootDir 'AntigravitySplashMcp.exe' }
 $versionFile = Join-Path $rootDir 'VERSION'
 $version = if (Test-Path $versionFile) { (Get-Content -Raw -Encoding UTF8 $versionFile).Trim() } else { '3.1.0' }
 if ($version -notmatch '^\d+\.\d+\.\d+') {
@@ -95,6 +97,9 @@ if (-not $McpOnly) {
     $sdkVersion = '1.0.2903.40'
     $sdkStage = Join-Path $env:TEMP ('agsplash-webview2-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $sdkStage | Out-Null
+    Write-Host "正在下载微软官方 WebView2Loader.dll (SDK v$sdkVersion)..." -ForegroundColor Cyan
+    $prevProgress = $ProgressPreference
+    $ProgressPreference = 'SilentlyContinue'
     try {
       [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
       $sdkArchive = Join-Path $sdkStage 'webview2.zip'
@@ -119,6 +124,7 @@ if (-not $McpOnly) {
         $archive.Dispose()
       }
     } finally {
+      $ProgressPreference = $prevProgress
       Remove-Item -LiteralPath $sdkStage -Recurse -Force
     }
   }
